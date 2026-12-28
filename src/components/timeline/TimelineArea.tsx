@@ -155,7 +155,7 @@ function TrackLane({
           clip={clip}
           track={track}
           playlistId={playlist.id}
-          asset={assets.get(clip.assetId)}
+          asset={clip.assetId ? assets.get(clip.assetId) : undefined}
           pxPerSec={pxPerSec}
           laneHeight={TRACK_H}
           selected={
@@ -233,6 +233,7 @@ export function TimelineArea() {
   const selectedTrackId = useStudioStore((state) => state.selectedTrackId);
   const selectedClip = useStudioStore((state) => state.selectedClip);
   const automationOpen = useStudioStore((state) => state.automationOpen);
+  const tool = useStudioStore((state) => state.tool);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -292,7 +293,7 @@ export function TimelineArea() {
             <Ruler width={timelineWidth} timelineDuration={timelineDuration} />
           </div>
 
-          <div className={`timeline-body tool-${project.tracks.length ? '' : 'empty'}`}>
+          <div className={`timeline-body tool-${tool}`}>
             {cycleActive ? (
               <div
                 className="cycle-shade"

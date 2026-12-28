@@ -2,13 +2,23 @@ import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react
 import {
   clamp,
   formatDb,
+  formatTime,
   getGridSeconds,
   normalizeClipFades,
   snapTime,
-  formatTime,
+  uid,
 } from '../../lib/project';
+import { repackClips, shuffleMoveClip } from '../../lib/arrange';
+import { drawPeaks } from '../../audio/waveform';
 import { useStudioStore } from '../../store/useStudioStore';
-import type { Asset, Clip, Playlist, SelectedClip, Track } from '../../types';
+import type {
+  Asset,
+  Clip,
+  MidiNote,
+  Playlist,
+  SelectedClip,
+  Track,
+} from '../../types';
 import { CLIP_INSET } from './layout';
 
 const MIN_CLIP_DURATION = 0.1;
@@ -23,52 +33,42 @@ interface ClipViewProps {
   selected: boolean;
 }
 
-function drawWaveform(
+function drawMidiPreview(
   canvas: HTMLCanvasElement | null,
-  asset: Asset | undefined,
-  offset: number,
-  duration: number,
+  notes: MidiNote[] | undefined,
+  clipDuration: number,
   width: number,
   height: number,
+  color: string,
 ): void {
   if (!canvas) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const cssW = Math.max(1, width);
   const cssH = Math.max(1, height);
-  const pixelW = Math.round(cssW * dpr);
-  const pixelH = Math.round(cssH * dpr);
-  if (canvas.width !== pixelW) canvas.width = pixelW;
-  if (canvas.height !== pixelH) canvas.height = pixelH;
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
-  const peaks = asset?.peaks;
-  if (!asset || !peaks || peaks.length === 0 || duration <= 0) return;
+  if (!notes || notes.length === 0 || clipDuration <= 0) return;
 
-  const cssColor = getComputedStyle(canvas).color || 'rgba(255,255,255,0.78)';
-  ctx.fillStyle = cssColor;
-
+  const pitches = notes.map((note) => note.pitch);
+  const maxPitch = Math.max(72, ...pitches) + 2;
+  const minPitch = Math.min(48, ...pitches) - 2;
+  const span = Math.max(1, maxPitch - minPitch);
   const top = 15;
-  const usable = Math.max(4, cssH - top - 5);
-  const mid = top + usable / 2;
-  const amp = usable / 2;
-  const startFrac = clamp(offset / asset.duration, 0, 1);
-  const endFrac = clamp((offset + duration) / asset.duration, startFrac, 1);
-  const columns = Math.max(1, Math.floor(cssW));
-
-  for (let x = 0; x < columns; x += 1) {
-    const t0 = startFrac + (x / columns) * (endFrac - startFrac);
-    const t1 = startFrac + ((x + 1) / columns) * (endFrac - startFrac);
-    let peak = 0;
-    const i0 = Math.floor(t0 * peaks.length);
-    const i1 = Math.max(i0 + 1, Math.ceil(t1 * peaks.length));
-    for (let i = i0; i < i1 && i < peaks.length; i += 1) {
-      if (peaks[i] > peak) peak = peaks[i];
-    }
-    const barHeight = Math.max(1, peak * amp * 2);
-    ctx.fillRect(x, mid - barHeight / 2, 1, barHeight);
+  const usable = Math.max(6, cssH - top - 5);
+  const rowHeight = Math.max(2.4, usable / (span + 1));
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.9;
+  for (const note of notes) {
+    const x = clamp(note.start / clipDuration, 0, 1) * cssW;
+    const w = Math.max(2, (note.duration / clipDuration) * cssW);
+    const y = top + ((maxPitch - note.pitch) / span) * (usable - rowHeight);
+    ctx.fillRect(x, y, Math.min(w, cssW - x), rowHeight);
   }
+  ctx.globalAlpha = 1;
 }
 
 export function ClipView({
@@ -85,10 +85,37 @@ export function ClipView({
   const theme = useStudioStore((state) => state.theme);
   const width = Math.max(8, clip.duration * pxPerSec);
   const height = Math.max(24, laneHeight - CLIP_INSET * 2);
+  const isMidi = clip.kind === 'midi';
 
   useEffect(() => {
-    drawWaveform(canvasRef.current, asset, clip.offset, clip.duration, width, height);
-  }, [asset, clip.offset, clip.duration, width, height, theme]);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const color = getComputedStyle(canvas).color || 'rgba(255,255,255,0.78)';
+    if (isMidi) {
+      drawMidiPreview(canvas, clip.notes, clip.duration, width, height, color);
+    } else {
+      drawPeaks(
+        canvas,
+        asset?.peaks,
+        asset?.duration ?? 0,
+        clip.offset,
+        clip.duration,
+        width,
+        height,
+        color,
+        15,
+      );
+    }
+  }, [
+    isMidi,
+    clip.notes,
+    clip.offset,
+    clip.duration,
+    asset,
+    width,
+    height,
+    theme,
+  ]);
 
   const startMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const state = useStudioStore.getState();
@@ -97,6 +124,9 @@ export function ClipView({
     const origin: Clip = { ...clip };
     const originTrackId = track.id;
     const pointerStartX = event.clientX;
+    let lastLaneElement =
+      (event.currentTarget.closest('[data-lane-track]') as HTMLElement | null) ??
+      (event.currentTarget.parentElement as HTMLElement | null);
     state.beginGesture();
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -114,8 +144,14 @@ export function ClipView({
       const candidate = laneElement?.dataset.laneTrack;
       if (candidate && currentProject.tracks.some((item) => item.id === candidate)) {
         targetTrackId = candidate;
+        lastLaneElement = laneElement;
       }
 
+      const laneRect = lastLaneElement?.getBoundingClientRect();
+      const insertTime = laneRect
+        ? Math.max(0, (moveEvent.clientX - laneRect.left) / current.pxPerSec)
+        : Math.max(0, origin.start + dx);
+      const shuffle = current.editMode === 'shuffle';
       const newStart = Math.max(
         0,
         snapTime(currentProject, origin.start + dx, current.editMode, current.snapDivision),
@@ -147,6 +183,16 @@ export function ClipView({
             (playlist) => playlist.id === targetTrack.activePlaylistId,
           ) ?? targetTrack.playlists[0];
         if (!targetPlaylist) return;
+
+        if (shuffle) {
+          shuffleMoveClip(sourcePlaylist, targetPlaylist, origin.id, insertTime);
+          pendingSelection = {
+            trackId: targetTrack.id,
+            playlistId: targetPlaylist.id,
+            clipId: origin.id,
+          };
+          return;
+        }
 
         const moving = sourcePlaylist.clips[clipIndex];
         if (sourcePlaylist.id === targetPlaylist.id) {
@@ -214,7 +260,10 @@ export function ClipView({
           current.editMode === 'grid' ? Math.round(value / grid) * grid : value;
 
         if (side === 'left') {
-          const lowerBound = Math.max(0, origin.start - origin.offset);
+          const lowerBound = Math.max(
+            0,
+            origin.kind === 'midi' ? 0 : origin.start - origin.offset,
+          );
           const upperBound = origin.start + origin.duration - MIN_CLIP_DURATION;
           const nextStart = clamp(
             snapEdge(origin.start + dx),
@@ -222,13 +271,40 @@ export function ClipView({
             Math.max(lowerBound, upperBound),
           );
           const delta = nextStart - origin.start;
-          target.start = nextStart;
-          target.offset = Math.max(0, origin.offset + delta);
-          target.duration = origin.duration - delta;
+          if (origin.kind === 'midi') {
+            // Trim MIDI from the front: drop notes before the new start and
+            // shift the remaining notes relative to the new clip start.
+            target.start = nextStart;
+            target.duration = origin.duration - delta;
+            target.offset = 0;
+            target.notes = (origin.notes ?? [])
+              .filter((note) => note.start + note.duration > delta + 0.005)
+              .map((note) => {
+                const newStart = Math.max(0, note.start - delta);
+                return {
+                  ...note,
+                  id: uid('note'),
+                  start: newStart,
+                  duration: Math.max(0.03, note.duration + Math.min(0, note.start - delta)),
+                };
+              })
+              .filter((note) => note.start < target.duration - 0.005)
+              .map((note) => ({
+                ...note,
+                duration: Math.min(note.duration, target.duration - note.start),
+              }));
+          } else {
+            target.start = nextStart;
+            target.offset = Math.max(0, origin.offset + delta);
+            target.duration = origin.duration - delta;
+          }
         } else {
           const lowerBound = origin.start + Math.min(MIN_CLIP_DURATION, origin.duration);
           const upperBound =
-            origin.start + Math.max(MIN_CLIP_DURATION, assetDuration - origin.offset);
+            origin.kind === 'midi'
+              ? origin.start + origin.duration + 60
+              : origin.start +
+                Math.max(MIN_CLIP_DURATION, assetDuration - origin.offset);
           const nextEnd = clamp(
             snapEdge(origin.start + origin.duration + dx),
             lowerBound,
@@ -237,6 +313,9 @@ export function ClipView({
           target.duration = nextEnd - origin.start;
         }
         normalizeClipFades(target);
+        if (playlist && current.editMode === 'shuffle') {
+          repackClips(playlist.clips);
+        }
       });
     };
 
@@ -268,6 +347,16 @@ export function ClipView({
 
     current.selectClip(track.id, playlistId, clip.id);
 
+    if (current.editMode === 'spot') {
+      current.openSpotDialog({
+        trackId: track.id,
+        playlistId,
+        clipId: clip.id,
+        clipName: clip.name,
+      });
+      return;
+    }
+
     if (activeTool === 'select') {
       if (side) startTrim(event, side);
       else startMove(event);
@@ -279,14 +368,16 @@ export function ClipView({
   };
 
   const showHandles = tool === 'select' || tool === 'trim';
-  const fadeInPx = Math.min(width, Math.max(0, clip.fadeIn * pxPerSec));
-  const fadeOutPx = Math.min(width, Math.max(0, clip.fadeOut * pxPerSec));
+  const showFades = !isMidi;
+  const fadeInPx = showFades ? Math.min(width, Math.max(0, clip.fadeIn * pxPerSec)) : 0;
+  const fadeOutPx = showFades ? Math.min(width, Math.max(0, clip.fadeOut * pxPerSec)) : 0;
+  const noteCount = clip.notes?.length ?? 0;
 
   return (
     <div
-      className={`clip tool-${tool} ${selected ? 'selected' : ''} ${
-        width < 54 ? 'is-tiny' : ''
-      }`}
+      className={`clip tool-${tool} ${isMidi ? 'clip-midi' : 'clip-audio'} ${
+        selected ? 'selected' : ''
+      } ${width < 54 ? 'is-tiny' : ''}`}
       style={{
         left: clip.start * pxPerSec,
         width,
@@ -299,17 +390,37 @@ export function ClipView({
       data-track-id={track.id}
       role="button"
       tabIndex={-1}
-      aria-label={`${clip.name}, starts at ${formatTime(clip.start)}, ${formatDb(clip.gainDb)}`}
-      title={`${clip.name} · ${formatTime(clip.start)}–${formatTime(
-        clip.start + clip.duration,
-      )} · ${formatDb(clip.gainDb)}`}
+      aria-label={`${clip.name}, starts at ${formatTime(clip.start)}, ${
+        isMidi ? `${noteCount} MIDI notes` : formatDb(clip.gainDb)
+      }`}
+      title={
+        isMidi
+          ? `${clip.name} · MIDI clip · ${noteCount} note${noteCount === 1 ? '' : 's'} · double-click to open Piano Roll`
+          : `${clip.name} · ${formatTime(clip.start)}–${formatTime(
+              clip.start + clip.duration,
+            )} · ${formatDb(clip.gainDb)}`
+      }
       onPointerDown={handlePointerDown}
-      onDoubleClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        if (isMidi) {
+          useStudioStore.getState().openPianoRoll(track.id, playlistId, clip.id);
+        }
+      }}
     >
       <canvas ref={canvasRef} className="clip-waveform" aria-hidden="true" />
       <span className="clip-name">{clip.name}</span>
 
-      {fadeInPx > 1 ? (
+      {isMidi && noteCount === 0 && width > 64 ? (
+        <span className="clip-midi-empty">Empty MIDI · double-click to edit</span>
+      ) : null}
+      {isMidi && noteCount > 0 && width > 64 ? (
+        <span className="clip-gain-flag clip-note-flag">
+          {noteCount} note{noteCount === 1 ? '' : 's'}
+        </span>
+      ) : null}
+
+      {showFades && fadeInPx > 1 ? (
         <svg
           className="clip-fade clip-fade-in"
           style={{ width: fadeInPx }}
@@ -321,7 +432,7 @@ export function ClipView({
           <path d="M0 10 L10 0" className="clip-fade-line" />
         </svg>
       ) : null}
-      {fadeOutPx > 1 ? (
+      {showFades && fadeOutPx > 1 ? (
         <svg
           className="clip-fade clip-fade-out"
           style={{ width: fadeOutPx }}
@@ -334,7 +445,7 @@ export function ClipView({
         </svg>
       ) : null}
 
-      {clip.gainDb !== 0 ? (
+      {!isMidi && clip.gainDb !== 0 ? (
         <span className="clip-gain-flag" title="Clip gain">
           {formatDb(clip.gainDb)}
         </span>
@@ -357,4 +468,3 @@ export function ClipView({
     </div>
   );
 }
-

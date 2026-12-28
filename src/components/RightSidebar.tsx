@@ -3,10 +3,13 @@ import {
   Activity,
   Copy,
   Keyboard,
+  Layers,
   MapPin,
+  Music2,
   Play,
   Plus,
   Scissors,
+  Send,
   SlidersHorizontal,
   Trash2,
   X,
@@ -18,10 +21,18 @@ import {
   getArrangementEnd,
   findAsset,
   findClip,
+  INSTRUMENT_INFO,
 } from '../lib/project';
 import { SHORTCUT_GROUPS } from '../lib/shortcuts';
 import { useStudioStore } from '../store/useStudioStore';
-import { TRACK_COLORS, type Clip, type Project, type SelectedClip, type Track } from '../types';
+import {
+  TRACK_COLORS,
+  type Clip,
+  type InstrumentType,
+  type Project,
+  type SelectedClip,
+  type Track,
+} from '../types';
 import { EditableNumber, EditableText, LiveSlider } from './common';
 
 function formatPan(pan: number): string {
@@ -98,15 +109,21 @@ function ClipPanel({ track, clip, target }: { track: Track; clip: Clip; target: 
   const splitSelectedAtPlayhead = useStudioStore((state) => state.splitSelectedAtPlayhead);
   const duplicateSelectedClip = useStudioStore((state) => state.duplicateSelectedClip);
   const deleteSelection = useStudioStore((state) => state.deleteSelection);
+  const openPianoRoll = useStudioStore((state) => state.openPianoRoll);
   if (!project) return null;
   const asset = findAsset(project, clip.assetId);
   const maxFade = Math.max(0.02, clip.duration);
+  const isMidi = clip.kind === 'midi';
+  const noteCount = clip.notes?.length ?? 0;
 
   return (
-    <Section title="Clip">
+    <Section title={isMidi ? 'MIDI Clip' : 'Clip'}>
       <div className="clip-panel-head">
         <span className="color-dot" style={{ background: track.color }} />
-        <span className="muted-text">on {track.name}</span>
+        <span className="muted-text">
+          on {track.name}
+          {isMidi ? ' · instrument track' : ''}
+        </span>
       </div>
       <EditableText
         value={clip.name}
@@ -126,14 +143,22 @@ function ClipPanel({ track, clip, target }: { track: Track; clip: Clip; target: 
           <strong>{formatTime(clip.duration)}</strong>
           <em>{(Math.round(clip.duration * 100) / 100).toFixed(2)} s</em>
         </div>
-        <div>
-          <span>Source offset</span>
-          <strong>{formatTime(clip.offset)}</strong>
-          <em>{asset?.name ?? 'Missing audio'}</em>
-        </div>
+        {isMidi ? (
+          <div>
+            <span>Notes</span>
+            <strong>{noteCount}</strong>
+            <em>{track.instrument?.type ?? 'instrument'}</em>
+          </div>
+        ) : (
+          <div>
+            <span>Source offset</span>
+            <strong>{formatTime(clip.offset)}</strong>
+            <em>{asset?.name ?? 'Missing audio'}</em>
+          </div>
+        )}
       </div>
       <ParamRow
-        label="Clip gain"
+        label={isMidi ? 'Clip gain (scales notes)' : 'Clip gain'}
         value={clip.gainDb}
         display={formatDb(clip.gainDb)}
         min={-24}
@@ -147,6 +172,8 @@ function ClipPanel({ track, clip, target }: { track: Track; clip: Clip; target: 
           }
         }}
       />
+      {!isMidi ? (
+        <>
       <ParamRow
         label="Fade in"
         value={clip.fadeIn}
@@ -177,7 +204,20 @@ function ClipPanel({ track, clip, target }: { track: Track; clip: Clip; target: 
           }
         }}
       />
+        </>
+      ) : null}
       <div className="button-row">
+        {isMidi ? (
+          <button
+            type="button"
+            className="btn btn-primary btn-xs"
+            title="Open this MIDI clip in the Piano Roll"
+            onClick={() => openPianoRoll(target.trackId, target.playlistId, target.clipId)}
+          >
+            <Music2 size={13} />
+            Piano Roll
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn btn-secondary btn-xs"
@@ -228,10 +268,20 @@ function TrackPanel({ track }: { track: Track }) {
   const deletePlaylist = useStudioStore((state) => state.deletePlaylist);
   const automationOpen = useStudioStore((state) => state.automationOpen);
   const toggleAutomationOpen = useStudioStore((state) => state.toggleAutomationOpen);
+  const setTrackInstrumentType = useStudioStore((state) => state.setTrackInstrumentType);
+  const setSendGain = useStudioStore((state) => state.setSendGain);
+  const setSendPreFader = useStudioStore((state) => state.setSendPreFader);
+  const assignTrackToVca = useStudioStore((state) => state.assignTrackToVca);
+  const openCompPanel = useStudioStore((state) => state.openCompPanel);
+  const openBottomPanel = useStudioStore((state) => state.openBottomPanel);
 
   if (!project) return null;
 
   const eq = track.effects;
+  const instrument = track.instrument;
+  const vca = track.vcaGroupId
+    ? project.vcas.find((group) => group.id === track.vcaGroupId)
+    : undefined;
 
   return (
     <>
@@ -323,6 +373,32 @@ function TrackPanel({ track }: { track: Track }) {
           </div>
         </div>
 
+        <div className="param-grid-2">
+          <label className="select-field">
+            <span>VCA group</span>
+            <select
+              value={track.vcaGroupId ?? ''}
+              aria-label="VCA group assignment"
+              onChange={(event) =>
+                assignTrackToVca(track.id, event.currentTarget.value || null)
+              }
+            >
+              <option value="">None (direct)</option>
+              {project.vcas.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="route-readout">
+            <span>VCA offset</span>
+            <strong>
+              {vca ? `${vca.name} · ${formatDb(vca.gainDb)}` : 'No VCA assigned'}
+            </strong>
+          </div>
+        </div>
+
         <ParamRow
           label="Volume"
           value={track.gainDb}
@@ -350,6 +426,106 @@ function TrackPanel({ track }: { track: Track }) {
           }}
         />
       </Section>
+
+      {track.type === 'instrument' && instrument ? (
+        <Section
+          title="Instrument"
+          action={
+            <button
+              type="button"
+              className="mini-toggle on"
+              title="Open this track's MIDI clip in the Piano Roll"
+              onClick={() => openBottomPanel('pianoRoll')}
+            >
+              <Music2 size={12} />
+              Piano Roll
+            </button>
+          }
+        >
+          <div className="fx-block">
+            <div className="fx-head">
+              <div className="fx-meta">
+                <strong>{INSTRUMENT_INFO[instrument.type].label}</strong>
+                <span>{INSTRUMENT_INFO[instrument.type].description}</span>
+              </div>
+            </div>
+            <label className="select-field">
+              <span>Instrument preset</span>
+              <select
+                value={instrument.type}
+                aria-label="Instrument preset"
+                onChange={(event) =>
+                  setTrackInstrumentType(
+                    track.id,
+                    event.currentTarget.value as InstrumentType,
+                  )
+                }
+              >
+                {(Object.keys(INSTRUMENT_INFO) as InstrumentType[]).map((type) => (
+                  <option key={type} value={type}>
+                    {INSTRUMENT_INFO[type].label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <ParamRow
+              label="Instrument level"
+              value={instrument.gainDb}
+              display={formatDb(instrument.gainDb)}
+              min={-24}
+              max={6}
+              step={0.1}
+              resetTo={0}
+              apply={(draft, value) => {
+                const target = draft.tracks.find((item) => item.id === track.id);
+                if (target?.instrument) target.instrument.gainDb = value;
+              }}
+            />
+            <ParamRow
+              label="Amp attack"
+              value={instrument.attack}
+              display={`${instrument.attack.toFixed(2)} s`}
+              min={0.001}
+              max={1.5}
+              step={0.005}
+              resetTo={0.01}
+              disabled={instrument.type === 'drums'}
+              apply={(draft, value) => {
+                const target = draft.tracks.find((item) => item.id === track.id);
+                if (target?.instrument) target.instrument.attack = value;
+              }}
+            />
+            <ParamRow
+              label="Amp release"
+              value={instrument.release}
+              display={`${instrument.release.toFixed(2)} s`}
+              min={0.02}
+              max={2}
+              step={0.01}
+              resetTo={0.2}
+              disabled={instrument.type === 'drums'}
+              apply={(draft, value) => {
+                const target = draft.tracks.find((item) => item.id === track.id);
+                if (target?.instrument) target.instrument.release = value;
+              }}
+            />
+            <ParamRow
+              label="Filter cutoff"
+              value={instrument.cutoff}
+              display={`${Math.round(instrument.cutoff)} Hz`}
+              min={200}
+              max={10000}
+              step={10}
+              resetTo={2500}
+              disabled={instrument.type === 'drums'}
+              apply={(draft, value) => {
+                const target = draft.tracks.find((item) => item.id === track.id);
+                if (target?.instrument) target.instrument.cutoff = value;
+              }}
+            />
+          </div>
+        </Section>
+      ) : null}
 
       <Section title="Insert effects">
         <div className="fx-block">
@@ -457,18 +633,89 @@ function TrackPanel({ track }: { track: Track }) {
         </div>
       </Section>
 
+      <Section title="Sends">
+        <p className="section-hint">
+          Feed the FX returns. <strong>Post</strong> follows the fader and pan;{' '}
+          <strong>Pre</strong> taps after inserts and the compressor. Double-click a
+          send slider to turn it off.
+        </p>
+        {track.sends.map((send) => {
+          const ret = project.returns.find((item) => item.id === send.returnId);
+          if (!ret) return null;
+          return (
+            <div className="send-row" key={send.id}>
+              <div className="send-head">
+                <span className="send-name">
+                  <Send size={11} />
+                  {ret.name}
+                </span>
+                <button
+                  type="button"
+                  className={`mini-toggle ${send.preFader ? '' : 'on'}`}
+                  title="Toggle pre-fader / post-fader send tap"
+                  aria-label={`${ret.name} send tap point`}
+                  onClick={() => setSendPreFader(track.id, send.id, !send.preFader)}
+                >
+                  {send.preFader ? 'Pre' : 'Post'}
+                </button>
+                <span className="send-value">{formatDb(send.gainDb)}</span>
+              </div>
+              <LiveSlider
+                value={send.gainDb}
+                min={-60}
+                max={6}
+                step={0.1}
+                resetTo={-60}
+                className="send-slider"
+                ariaLabel={`${ret.name} send level for ${track.name}`}
+                title={`${ret.name} send — double-click to turn off`}
+                apply={(draft, value) => {
+                  const sendTarget = draft.tracks
+                    .find((item) => item.id === track.id)
+                    ?.sends.find((item) => item.id === send.id);
+                  if (sendTarget) sendTarget.gainDb = value;
+                }}
+              />
+            </div>
+          );
+        })}
+      </Section>
+
       <Section
         title="Playlists"
         action={
-          <button
-            type="button"
-            className="btn btn-secondary btn-xs"
-            onClick={() => addPlaylist(track.id)}
-            title="Create a new empty playlist and make it active"
-          >
-            <Plus size={12} />
-            New
-          </button>
+          <div className="playlist-actions">
+            {track.type === 'audio' ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => openCompPanel(track.id)}
+                title="Open Take Comping for this track"
+              >
+                <Layers size={12} />
+                Comp
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => openBottomPanel('pianoRoll')}
+                title="Open the Piano Roll for this track"
+              >
+                <Music2 size={12} />
+                MIDI
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => addPlaylist(track.id)}
+              title="Create a new empty playlist and make it active"
+            >
+              <Plus size={12} />
+              New
+            </button>
+          </div>
         }
       >
         <p className="section-hint">
@@ -555,6 +802,9 @@ function ProjectPanel() {
   const updateTimeSignature = useStudioStore((state) => state.updateTimeSignature);
   const updateKey = useStudioStore((state) => state.updateKey);
   const toggleLimiter = useStudioStore((state) => state.toggleLimiter);
+  const addVcaGroup = useStudioStore((state) => state.addVcaGroup);
+  const renameVcaGroup = useStudioStore((state) => state.renameVcaGroup);
+  const deleteVcaGroup = useStudioStore((state) => state.deleteVcaGroup);
 
   if (!project) return null;
   const clipCount = project.tracks.reduce(
@@ -667,6 +917,114 @@ function ProjectPanel() {
           Audio is stored locally in this browser. Press ⌘/Ctrl + S or wait for autosave;
           Export WAV renders the full mix offline.
         </p>
+      </Section>
+
+      <Section title="Returns">
+        <p className="section-hint">
+          Auxiliary effect chains fed by track sends. Faders and meters live in the
+          Mixer; delay time and feedback are editable here.
+        </p>
+        {project.returns.map((ret) => (
+          <div className="fx-block" key={ret.id}>
+            <div className="fx-head">
+              <button type="button" className="fx-toggle on" tabIndex={-1}>
+                FX
+              </button>
+              <div className="fx-meta">
+                <strong>{ret.name}</strong>
+                <span>
+                  {ret.effect === 'reverb'
+                    ? 'Convolution reverb · 2.7 s stereo impulse'
+                    : 'Tempo-friendly feedback delay with damped repeats'}
+                </span>
+              </div>
+            </div>
+            {ret.effect === 'delay' ? (
+              <>
+                <ParamRow
+                  label="Delay time"
+                  value={ret.params.delayTime}
+                  display={`${ret.params.delayTime.toFixed(2)} s`}
+                  min={0.05}
+                  max={1.5}
+                  step={0.005}
+                  resetTo={0.45}
+                  apply={(draft, value) => {
+                    const target = draft.returns.find((item) => item.id === ret.id);
+                    if (target) target.params.delayTime = value;
+                  }}
+                />
+                <ParamRow
+                  label="Feedback"
+                  value={ret.params.feedback}
+                  display={`${Math.round(ret.params.feedback * 100)} %`}
+                  min={0}
+                  max={0.85}
+                  step={0.01}
+                  resetTo={0.36}
+                  apply={(draft, value) => {
+                    const target = draft.returns.find((item) => item.id === ret.id);
+                    if (target) target.params.feedback = value;
+                  }}
+                />
+              </>
+            ) : null}
+          </div>
+        ))}
+      </Section>
+
+      <Section
+        title="VCA groups"
+        action={
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={addVcaGroup}
+            title="Create a VCA group and assign the selected track"
+          >
+            <Plus size={12} />
+            New VCA
+          </button>
+        }
+      >
+        <p className="section-hint">
+          VCA faders offset every member track without carrying audio. Assign tracks in
+          the Track panel; ride the group fader in the Mixer.
+        </p>
+        {project.vcas.length === 0 ? (
+          <div className="empty-note small">
+            <Layers size={16} />
+            <span>No VCA groups yet. New VCA assigns the selected track automatically.</span>
+          </div>
+        ) : (
+          <div className="vca-list">
+            {project.vcas.map((group) => (
+              <div className="vca-row" key={group.id}>
+                <span className="vca-dot" aria-hidden="true" />
+                <EditableText
+                  value={group.name}
+                  onCommit={(name) => renameVcaGroup(group.id, name)}
+                  className="vca-name"
+                  ariaLabel="VCA group name"
+                  maxLength={32}
+                />
+                <span className="vca-readout">{formatDb(group.gainDb)}</span>
+                <span className="vca-members">
+                  {project.tracks.filter((track) => track.vcaGroupId === group.id).length}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button icon-button-xs danger-hover"
+                  title="Delete VCA group (tracks are kept)"
+                  aria-label={`Delete ${group.name}`}
+                  onClick={() => deleteVcaGroup(group.id)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </Section>
     </>
   );

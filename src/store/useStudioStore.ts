@@ -4,12 +4,17 @@ import { audioEngine } from '../audio/engine';
 import { createDemoSession } from '../audio/demo';
 import { renderProjectToWav, sanitizeFilename } from '../audio/render';
 import { computePeaksFromAudioBuffer } from '../audio/wav';
+import { compRangeFromPlaylist, repackClips } from '../lib/arrange';
 import { clearRange, duplicateClip, splitClipAt } from '../lib/clipOps';
+import { makeMidiNote } from '../lib/midi';
 import {
   clamp,
   createEmptyProject,
+  createInstrumentTrack,
+  createMidiClip,
   createPlaylist,
   createTrack,
+  defaultInstrument,
   findClip,
   findClipAtTime,
   getActivePlaylist,
@@ -17,6 +22,8 @@ import {
   getBarSeconds,
   getGridSeconds,
   getTimelineDuration,
+  INSTRUMENT_INFO,
+  migrateProject,
   normalizeClipFades,
   snapTime,
   summarizeProject,
@@ -33,16 +40,22 @@ import {
 import {
   TRACK_COLORS,
   type Asset,
+  type BottomPanel,
   type Clip,
   type EditMode,
+  type InstrumentSettings,
+  type InstrumentType,
   type Marker,
+  type MidiNote,
   type Project,
   type ProjectSummary,
   type RangeSelection,
+  type ReturnTrack,
   type RightTab,
   type SaveStatus,
   type SelectedClip,
   type SnapDivision,
+  type SpotTarget,
   type Theme,
   type TimeDisplay,
   type Toast,
@@ -108,6 +121,19 @@ function findDraftTrack(draft: Project, trackId: string) {
   return draft.tracks.find((t) => t.id === trackId);
 }
 
+function selectedMessage(
+  selectedTrackId: string | null,
+  project: Project,
+  groupName: string,
+): string {
+  const track = selectedTrackId
+    ? project.tracks.find((item) => item.id === selectedTrackId)
+    : undefined;
+  return track
+    ? `${groupName} created — “${track.name}” assigned`
+    : `${groupName} created`;
+}
+
 export interface StudioState {
   // Session + library
   project: Project | null;
@@ -124,6 +150,8 @@ export interface StudioState {
   // Selection + tools
   selectedTrackId: string | null;
   selectedClip: SelectedClip | null;
+  selectedNoteId: string | null;
+  spotDialog: SpotTarget | null;
   rangeSelection: RangeSelection | null;
   tool: Tool;
   editMode: EditMode;
@@ -133,7 +161,7 @@ export interface StudioState {
   timeDisplay: TimeDisplay;
   metronome: boolean;
   automationOpen: boolean;
-  showMixer: boolean;
+  bottomPanel: BottomPanel | null;
   rightOpen: boolean;
   rightTab: RightTab;
   theme: Theme;
@@ -187,7 +215,14 @@ export interface StudioState {
   fitProjectToView: () => void;
   toggleFollowPlayhead: () => void;
   toggleAutomationOpen: () => void;
-  toggleMixer: () => void;
+  openBottomPanel: (panel: BottomPanel) => void;
+  closeBottomPanel: () => void;
+  toggleMixerPanel: () => void;
+  openPianoRoll: (trackId: string, playlistId: string, clipId: string) => void;
+  openCompPanel: (trackId?: string) => void;
+  openSpotDialog: (target: SpotTarget) => void;
+  closeSpotDialog: () => void;
+  spotClipTo: (target: SpotTarget, time: number) => void;
   openRightTab: (tab: RightTab) => void;
   closeRight: () => void;
   setRangeSelection: (range: RangeSelection | null) => void;
@@ -199,6 +234,7 @@ export interface StudioState {
 
   // Tracks + playlists
   addTrack: () => void;
+  addInstrumentTrack: (instrumentType: InstrumentType) => void;
   renameTrack: (trackId: string, name: string) => void;
   setTrackColor: (trackId: string, color: string) => void;
   setTrackGain: (trackId: string, db: number) => void;
@@ -212,6 +248,53 @@ export interface StudioState {
   deleteTrack: (trackId: string) => void;
   duplicateTrack: (trackId: string) => void;
   setBusGain: (busId: string, db: number) => void;
+  setTrackInstrumentType: (trackId: string, type: InstrumentType) => void;
+  setTrackInstrumentParams: (
+    trackId: string,
+    patch: Partial<InstrumentSettings>,
+  ) => void;
+
+  setSendGain: (trackId: string, sendId: string, db: number) => void;
+  setSendPreFader: (trackId: string, sendId: string, preFader: boolean) => void;
+  setReturnGain: (returnId: string, db: number) => void;
+  setReturnParam: (
+    returnId: string,
+    patch: Partial<ReturnTrack['params']>,
+  ) => void;
+
+  addVcaGroup: () => void;
+  renameVcaGroup: (vcaId: string, name: string) => void;
+  deleteVcaGroup: (vcaId: string) => void;
+  setVcaGain: (vcaId: string, db: number) => void;
+  assignTrackToVca: (trackId: string, vcaId: string | null) => void;
+
+  // MIDI notes (piano roll)
+  addMidiNote: (
+    target: SelectedClip,
+    pitch: number,
+    start: number,
+    duration: number,
+    velocity?: number,
+  ) => void;
+  patchNote: (
+    target: SelectedClip,
+    noteId: string,
+    patch: Partial<Pick<MidiNote, 'pitch' | 'velocity' | 'start' | 'duration'>>,
+  ) => void;
+  selectNote: (noteId: string | null) => void;
+  deleteNote: (target: SelectedClip, noteId: string) => void;
+  deleteSelectedNote: () => void;
+
+  // Take comping
+  createCompPlaylist: (trackId: string) => void;
+  createTakePlaylist: (trackId: string) => void;
+  compFromTake: (
+    trackId: string,
+    sourcePlaylistId: string,
+    start: number,
+    end: number,
+  ) => void;
+  eraseCompRange: (trackId: string, start: number, end: number) => void;
 
   setActivePlaylist: (trackId: string, playlistId: string) => void;
   addPlaylist: (trackId: string) => void;
@@ -293,6 +376,8 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     gestureBase: null,
     selectedTrackId: null,
     selectedClip: null,
+    selectedNoteId: null,
+    spotDialog: null,
     rangeSelection: null,
     tool: 'select',
     editMode: 'grid',
@@ -302,7 +387,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     timeDisplay: 'time',
     metronome: false,
     automationOpen: false,
-    showMixer: true,
+    bottomPanel: 'mixer',
     rightOpen: true,
     rightTab: 'inspector',
     theme: initialTheme(),
@@ -372,11 +457,15 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     openProject: async (id) => {
       set({ opening: true });
       try {
-        const project = await getProjectFromDb(id);
-        if (!project) {
+        const raw = await getProjectFromDb(id);
+        if (!raw) {
           set({ opening: false });
           get().showToast('That session could not be found.', 'error');
           return false;
+        }
+        const project = migrateProject(raw);
+        if (raw.schemaVersion !== project.schemaVersion) {
+          await putProject(project);
         }
         const ctx = audioEngine.getContext();
         const buffers = new Map<string, AudioBuffer>();
@@ -413,6 +502,8 @@ export const useStudioStore = create<StudioState>()((set, get) => {
           gestureBase: null,
           selectedTrackId: project.tracks[0]?.id ?? null,
           selectedClip: null,
+          selectedNoteId: null,
+          spotDialog: null,
           rangeSelection: null,
           tool: 'select',
           editMode: 'grid',
@@ -424,6 +515,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
           isRecording: false,
           isExporting: false,
           automationOpen: false,
+          bottomPanel: 'mixer',
           rightOpen: true,
           rightTab: 'inspector',
           toast: null,
@@ -453,12 +545,15 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         gestureBase: null,
         selectedTrackId: null,
         selectedClip: null,
+        selectedNoteId: null,
+        spotDialog: null,
         rangeSelection: null,
         playhead: 0,
         isPlaying: false,
         isRecording: false,
         isExporting: false,
         automationOpen: false,
+        bottomPanel: 'mixer',
         saveStatus: 'saved',
         toast: null,
       });
@@ -540,6 +635,8 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         future: [state.project, ...state.future].slice(0, MAX_HISTORY),
         gestureBase: null,
         saveStatus: 'dirty',
+        selectedNoteId: null,
+        spotDialog: null,
         ...selectionAfter(previous, state.selectedTrackId, state.selectedClip),
       });
       scheduleAutosave();
@@ -555,6 +652,8 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         future: state.future.slice(1),
         gestureBase: null,
         saveStatus: 'dirty',
+        selectedNoteId: null,
+        spotDialog: null,
         ...selectionAfter(next, state.selectedTrackId, state.selectedClip),
       });
       scheduleAutosave();
@@ -726,7 +825,109 @@ export const useStudioStore = create<StudioState>()((set, get) => {
 
     toggleFollowPlayhead: () => set({ followPlayhead: !get().followPlayhead }),
     toggleAutomationOpen: () => set({ automationOpen: !get().automationOpen }),
-    toggleMixer: () => set({ showMixer: !get().showMixer }),
+
+    openBottomPanel: (panel) => {
+      const state = get();
+      if (!state.project) {
+        set({ bottomPanel: panel });
+        return;
+      }
+      if (panel === 'comp') {
+        state.openCompPanel();
+        return;
+      }
+      if (panel === 'pianoRoll') {
+        const found = state.selectedClip
+          ? findClip(state.project, state.selectedClip)
+          : null;
+        if (found && found.clip.kind === 'midi') {
+          set({ bottomPanel: 'pianoRoll' });
+          return;
+        }
+        let target: SelectedClip | null = null;
+        for (const track of state.project.tracks) {
+          const playlist = getActivePlaylist(track);
+          const clip = playlist.clips.find((item) => item.kind === 'midi');
+          if (clip) {
+            target = { trackId: track.id, playlistId: playlist.id, clipId: clip.id };
+            break;
+          }
+        }
+        if (target) {
+          set({
+            bottomPanel: 'pianoRoll',
+            selectedTrackId: target.trackId,
+            selectedClip: target,
+            selectedNoteId: null,
+            rangeSelection: null,
+          });
+        } else {
+          set({ bottomPanel: 'pianoRoll' });
+        }
+        return;
+      }
+      set({ bottomPanel: panel });
+    },
+
+    closeBottomPanel: () => set({ bottomPanel: null }),
+
+    toggleMixerPanel: () =>
+      set({ bottomPanel: get().bottomPanel === 'mixer' ? null : 'mixer' }),
+
+    openPianoRoll: (trackId, playlistId, clipId) =>
+      set({
+        bottomPanel: 'pianoRoll',
+        selectedTrackId: trackId,
+        selectedClip: { trackId, playlistId, clipId },
+        selectedNoteId: null,
+        rangeSelection: null,
+      }),
+
+    openCompPanel: (trackId) => {
+      const state = get();
+      if (!state.project) return;
+      let track = state.project.tracks.find(
+        (item) => item.id === (trackId ?? state.selectedTrackId),
+      );
+      if (!track || track.type !== 'audio') {
+        track = state.project.tracks.find((item) => item.type === 'audio');
+      }
+      if (!track) {
+        state.showToast('Add an audio track to comp takes.', 'info');
+        return;
+      }
+      set({
+        bottomPanel: 'comp',
+        selectedTrackId: track.id,
+        selectedClip:
+          state.selectedClip?.trackId === track.id ? state.selectedClip : null,
+        selectedNoteId: null,
+        rangeSelection: null,
+      });
+    },
+
+    openSpotDialog: (target) =>
+      set({ spotDialog: target, selectedTrackId: target.trackId }),
+
+    closeSpotDialog: () => set({ spotDialog: null }),
+
+    spotClipTo: (target, time) => {
+      get().mutate((draft) => {
+        const { playlist } = findDraftPlaylist(draft, target.trackId, target.playlistId);
+        const clip = playlist?.clips.find((item) => item.id === target.clipId);
+        if (clip) clip.start = Math.max(0, time);
+      });
+      set({
+        spotDialog: null,
+        selectedTrackId: target.trackId,
+        selectedClip: {
+          trackId: target.trackId,
+          playlistId: target.playlistId,
+          clipId: target.clipId,
+        },
+        selectedNoteId: null,
+      });
+    },
 
     openRightTab: (tab) => set({ rightOpen: true, rightTab: tab }),
     closeRight: () => set({ rightOpen: false }),
@@ -734,16 +935,25 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     setRangeSelection: (rangeSelection) => set({ rangeSelection }),
 
     selectTrack: (trackId) =>
-      set({ selectedTrackId: trackId, selectedClip: null, rangeSelection: null }),
-
-    selectClip: (trackId, playlistId, clipId) =>
       set({
         selectedTrackId: trackId,
-        selectedClip: { trackId, playlistId, clipId },
+        selectedClip: null,
+        selectedNoteId: null,
         rangeSelection: null,
       }),
 
-    clearSelection: () => set({ selectedClip: null, rangeSelection: null }),
+    selectClip: (trackId, playlistId, clipId) => {
+      const previous = get().selectedClip;
+      set({
+        selectedTrackId: trackId,
+        selectedClip: { trackId, playlistId, clipId },
+        selectedNoteId: previous?.clipId === clipId ? get().selectedNoteId : null,
+        rangeSelection: null,
+      });
+    },
+
+    clearSelection: () =>
+      set({ selectedClip: null, selectedNoteId: null, rangeSelection: null }),
 
     showToast: (message, tone = 'info') => {
       if (toastTimer) clearTimeout(toastTimer);
@@ -772,10 +982,46 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       set({
         selectedTrackId: newTrack.id,
         selectedClip: null,
+        selectedNoteId: null,
         rangeSelection: null,
         rightOpen: true,
         rightTab: 'inspector',
       });
+    },
+
+    addInstrumentTrack: (instrumentType) => {
+      const state = get();
+      if (!state.project) return;
+      const barSec = getBarSeconds(state.project);
+      const start = Math.max(0, Math.floor(state.playhead / barSec)) * barSec;
+      const track = createInstrumentTrack(
+        state.project.tracks.length + 1,
+        instrumentType,
+      );
+      const playlist = track.playlists[0];
+      const clip = createMidiClip(
+        `${INSTRUMENT_INFO[instrumentType].label} ${playlist.clips.length + 1}`,
+        start,
+        barSec * 4,
+      );
+      playlist.clips.push(clip);
+      state.mutate((draft) => {
+        draft.tracks.push(track);
+      });
+      set({
+        selectedTrackId: track.id,
+        selectedClip: { trackId: track.id, playlistId: playlist.id, clipId: clip.id },
+        selectedNoteId: null,
+        rangeSelection: null,
+        bottomPanel: 'pianoRoll',
+        automationOpen: false,
+        rightOpen: true,
+        rightTab: 'inspector',
+      });
+      state.showToast(
+        `${INSTRUMENT_INFO[instrumentType].label} added — draw notes in the piano roll`,
+        'success',
+      );
     },
 
     renameTrack: (trackId, name) => {
@@ -824,6 +1070,15 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     },
 
     toggleArm: (trackId) => {
+      const targetTrack = get().project?.tracks.find((track) => track.id === trackId);
+      if (!targetTrack) return;
+      if (targetTrack.type === 'instrument') {
+        get().showToast(
+          'Arm is for audio tracks — enter MIDI notes for instruments in the Piano Roll.',
+          'info',
+        );
+        return;
+      }
       get().mutate((draft) => {
         const target = findDraftTrack(draft, trackId);
         if (!target) return;
@@ -890,7 +1145,14 @@ export const useStudioStore = create<StudioState>()((set, get) => {
           return {
             id,
             name: playlist.name,
-            clips: playlist.clips.map((clip) => ({ ...clip, id: uid('clip') })),
+            clips: playlist.clips.map((clip) => ({
+              ...clip,
+              id: uid('clip'),
+              notes:
+                clip.kind === 'midi'
+                  ? (clip.notes ?? []).map((note) => ({ ...note, id: uid('note') }))
+                  : undefined,
+            })),
           };
         });
         const copy: Track = {
@@ -899,6 +1161,8 @@ export const useStudioStore = create<StudioState>()((set, get) => {
           name: `${source.name} copy`,
           armed: false,
           effects: { ...source.effects },
+          instrument: source.instrument ? { ...source.instrument } : undefined,
+          sends: (source.sends ?? []).map((send) => ({ ...send, id: uid('snd') })),
           playlists,
           activePlaylistId: playlistIds.get(source.activePlaylistId) ?? playlists[0].id,
           automation: source.automation.map((point) => ({ ...point, id: uid('auto') })),
@@ -910,6 +1174,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         set({
           selectedTrackId: newId,
           selectedClip: null,
+          selectedNoteId: null,
           rangeSelection: null,
         });
       }
@@ -923,6 +1188,291 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       });
     },
 
+    setTrackInstrumentType: (trackId, type) => {
+      get().mutate((draft) => {
+        const track = findDraftTrack(draft, trackId);
+        if (!track) return;
+        const previousType = track.instrument?.type;
+        track.type = 'instrument';
+        track.instrument = {
+          ...defaultInstrument(type),
+          // Keep the player's level when switching instruments.
+          gainDb: track.instrument?.gainDb ?? defaultInstrument(type).gainDb,
+        };
+        if (previousType !== type) {
+          track.name = track.name.trim() || INSTRUMENT_INFO[type].label;
+        }
+      });
+    },
+
+    setTrackInstrumentParams: (trackId, patch) => {
+      get().updateLive((draft) => {
+        const track = findDraftTrack(draft, trackId);
+        if (!track) return;
+        track.instrument = {
+          ...(track.instrument ?? defaultInstrument('keys')),
+          ...patch,
+        };
+      });
+    },
+
+    setSendGain: (trackId, sendId, db) => {
+      const value = clamp(db, -60, 6);
+      get().updateLive((draft) => {
+        const send = findDraftTrack(draft, trackId)?.sends.find(
+          (item) => item.id === sendId,
+        );
+        if (send) send.gainDb = value;
+      });
+    },
+
+    setSendPreFader: (trackId, sendId, preFader) => {
+      get().mutate((draft) => {
+        const send = findDraftTrack(draft, trackId)?.sends.find(
+          (item) => item.id === sendId,
+        );
+        if (send) send.preFader = preFader;
+      });
+    },
+
+    setReturnGain: (returnId, db) => {
+      const value = clamp(db, -60, 6);
+      get().updateLive((draft) => {
+        const ret = draft.returns.find((item) => item.id === returnId);
+        if (ret) ret.gainDb = value;
+      });
+    },
+
+    setReturnParam: (returnId, patch) => {
+      get().updateLive((draft) => {
+        const ret = draft.returns.find((item) => item.id === returnId);
+        if (!ret) return;
+        if (patch.delayTime !== undefined) {
+          ret.params.delayTime = clamp(patch.delayTime, 0.05, 2);
+        }
+        if (patch.feedback !== undefined) {
+          ret.params.feedback = clamp(patch.feedback, 0, 0.85);
+        }
+      });
+    },
+
+    addVcaGroup: () => {
+      const state = get();
+      if (!state.project) return;
+      const group = {
+        id: uid('vca'),
+        name: `VCA ${state.project.vcas.length + 1}`,
+        gainDb: 0,
+      };
+      state.mutate((draft) => {
+        draft.vcas.push(group);
+        const selected = draft.tracks.find((track) => track.id === state.selectedTrackId);
+        if (selected) selected.vcaGroupId = group.id;
+      });
+      state.showToast(
+        selectedMessage(state.selectedTrackId, state.project, group.name),
+        'success',
+      );
+    },
+
+    renameVcaGroup: (vcaId, name) => {
+      const cleaned = name.trim() || 'VCA';
+      get().mutate((draft) => {
+        const group = draft.vcas.find((item) => item.id === vcaId);
+        if (group) group.name = cleaned;
+      });
+    },
+
+    deleteVcaGroup: (vcaId) => {
+      get().mutate((draft) => {
+        draft.vcas = draft.vcas.filter((item) => item.id !== vcaId);
+        draft.tracks.forEach((track) => {
+          if (track.vcaGroupId === vcaId) track.vcaGroupId = null;
+        });
+      });
+    },
+
+    setVcaGain: (vcaId, db) => {
+      const value = clamp(db, -60, 6);
+      get().updateLive((draft) => {
+        const group = draft.vcas.find((item) => item.id === vcaId);
+        if (group) group.gainDb = value;
+      });
+    },
+
+    assignTrackToVca: (trackId, vcaId) => {
+      get().mutate((draft) => {
+        const track = findDraftTrack(draft, trackId);
+        if (!track) return;
+        track.vcaGroupId =
+          vcaId && draft.vcas.some((group) => group.id === vcaId) ? vcaId : null;
+      });
+    },
+
+    // ------------------------------------------------------------- MIDI notes
+
+    addMidiNote: (target, pitch, start, duration, velocity = 100) => {
+      let noteId: string | null = null;
+      get().mutate((draft) => {
+        const { playlist } = findDraftPlaylist(draft, target.trackId, target.playlistId);
+        const clip = playlist?.clips.find((item) => item.id === target.clipId);
+        if (!clip || clip.kind !== 'midi') return;
+        const safeStart = clamp(start, 0, Math.max(0, clip.duration - 0.05));
+        const safeDuration = clamp(duration, 0.03, Math.max(0.03, clip.duration - safeStart));
+        const note = makeMidiNote(pitch, safeStart, safeDuration, velocity);
+        clip.notes = [...(clip.notes ?? []), note];
+        noteId = note.id;
+      });
+      if (noteId) set({ selectedNoteId: noteId, rangeSelection: null });
+    },
+
+    patchNote: (target, noteId, patch) => {
+      get().updateLive((draft) => {
+        const { playlist } = findDraftPlaylist(draft, target.trackId, target.playlistId);
+        const clip = playlist?.clips.find((item) => item.id === target.clipId);
+        const note = clip?.notes?.find((item) => item.id === noteId);
+        if (!clip || !note) return;
+        if (patch.pitch !== undefined) {
+          note.pitch = clamp(Math.round(patch.pitch), 0, 127);
+        }
+        if (patch.velocity !== undefined) {
+          note.velocity = clamp(Math.round(patch.velocity), 1, 127);
+        }
+        if (patch.start !== undefined) {
+          note.start = clamp(patch.start, 0, Math.max(0, clip.duration - note.duration));
+        }
+        if (patch.duration !== undefined) {
+          note.duration = clamp(
+            patch.duration,
+            0.03,
+            Math.max(0.03, clip.duration - note.start),
+          );
+        }
+      });
+    },
+
+    selectNote: (noteId) => set({ selectedNoteId: noteId }),
+
+    deleteNote: (target, noteId) => {
+      get().mutate((draft) => {
+        const { playlist } = findDraftPlaylist(draft, target.trackId, target.playlistId);
+        const clip = playlist?.clips.find((item) => item.id === target.clipId);
+        if (!clip?.notes) return;
+        clip.notes = clip.notes.filter((note) => note.id !== noteId);
+      });
+      if (get().selectedNoteId === noteId) set({ selectedNoteId: null });
+    },
+
+    deleteSelectedNote: () => {
+      const state = get();
+      if (!state.project || !state.selectedClip || !state.selectedNoteId) return;
+      const found = findClip(state.project, state.selectedClip);
+      if (!found || !found.clip.notes?.some((note) => note.id === state.selectedNoteId)) {
+        set({ selectedNoteId: null });
+        return;
+      }
+      state.mutate((draft) => {
+        const { playlist } = findDraftPlaylist(
+          draft,
+          state.selectedClip!.trackId,
+          state.selectedClip!.playlistId,
+        );
+        const clip = playlist?.clips.find((item) => item.id === state.selectedClip!.clipId);
+        if (clip?.notes) {
+          clip.notes = clip.notes.filter((note) => note.id !== state.selectedNoteId);
+        }
+      });
+      set({ selectedNoteId: null });
+    },
+
+    // ------------------------------------------------------------ Take comping
+
+    createCompPlaylist: (trackId) => {
+      let created: string | null = null;
+      get().mutate((draft) => {
+        const track = findDraftTrack(draft, trackId);
+        if (!track) return;
+        const playlist = createPlaylist(`Comp ${track.playlists.length + 1}`);
+        created = playlist.name;
+        track.playlists.push(playlist);
+        track.activePlaylistId = playlist.id;
+      });
+      if (created) {
+        set({
+          selectedTrackId: trackId,
+          selectedClip: null,
+          selectedNoteId: null,
+          rangeSelection: null,
+          bottomPanel: 'comp',
+        });
+        get().showToast(`${created} active — drag ranges from a take lane to build it`, 'info');
+      }
+    },
+
+    createTakePlaylist: (trackId) => {
+      let created: string | null = null;
+      get().mutate((draft) => {
+        const track = findDraftTrack(draft, trackId);
+        if (!track) return;
+        const playlist = createPlaylist(`Take ${track.playlists.length + 1}`);
+        created = playlist.name;
+        track.playlists.push(playlist);
+        track.activePlaylistId = playlist.id;
+        draft.tracks.forEach((item) => {
+          item.armed = item.id === trackId && item.type === 'audio';
+        });
+      });
+      if (created) {
+        set({
+          selectedTrackId: trackId,
+          selectedClip: null,
+          selectedNoteId: null,
+          rangeSelection: null,
+          bottomPanel: 'comp',
+        });
+        get().showToast(`${created} active — arm is set, press R to record`, 'info');
+      }
+    },
+
+    compFromTake: (trackId, sourcePlaylistId, start, end) => {
+      let sourceName = '';
+      let targetName = '';
+      get().mutate((draft) => {
+        const track = findDraftTrack(draft, trackId);
+        if (!track) return;
+        const comp =
+          track.playlists.find((playlist) => playlist.id === track.activePlaylistId) ??
+          track.playlists[0];
+        const source = track.playlists.find(
+          (playlist) => playlist.id === sourcePlaylistId,
+        );
+        if (!comp || !source || source.id === comp.id) return;
+        const copied = compRangeFromPlaylist(source, comp, start, end);
+        if (copied > 0) {
+          sourceName = source.name;
+          targetName = comp.name;
+        }
+      });
+      if (sourceName && targetName) {
+        set({ selectedClip: null, selectedNoteId: null, selectedTrackId: trackId });
+        get().showToast(`Comped ${sourceName} into ${targetName}`, 'success');
+      } else {
+        get().showToast('That range had no clips to comp.', 'info');
+      }
+    },
+
+    eraseCompRange: (trackId, start, end) => {
+      get().mutate((draft) => {
+        const track = findDraftTrack(draft, trackId);
+        if (!track) return;
+        const comp =
+          track.playlists.find((playlist) => playlist.id === track.activePlaylistId) ??
+          track.playlists[0];
+        if (comp) clearRange(comp.clips, start, end);
+      });
+      set({ selectedClip: null, selectedNoteId: null });
+    },
+
     // ---------------------------------------------------------------- Playlists
 
     setActivePlaylist: (trackId, playlistId) => {
@@ -932,8 +1482,12 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         track.activePlaylistId = playlistId;
       });
       const state = get();
-      if (state.selectedClip?.trackId === trackId) set({ selectedClip: null });
-      set({ selectedTrackId: trackId });
+      set({
+        selectedTrackId: trackId,
+        selectedClip: state.selectedClip?.trackId === trackId ? null : state.selectedClip,
+        selectedNoteId: state.selectedClip?.trackId === trackId ? null : state.selectedNoteId,
+        rangeSelection: state.rangeSelection?.trackId === trackId ? null : state.rangeSelection,
+      });
     },
 
     addPlaylist: (trackId) => {
@@ -950,6 +1504,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         set({
           selectedTrackId: trackId,
           selectedClip: null,
+          selectedNoteId: null,
           rangeSelection: null,
         });
       }
@@ -964,7 +1519,14 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         const copy = {
           id: uid('pl'),
           name: `${source.name} copy`,
-          clips: source.clips.map((clip) => ({ ...clip, id: uid('clip') })),
+          clips: source.clips.map((clip) => ({
+            ...clip,
+            id: uid('clip'),
+            notes:
+              clip.kind === 'midi'
+                ? (clip.notes ?? []).map((note) => ({ ...note, id: uid('note') }))
+                : undefined,
+          })),
         };
         newPlaylistId = copy.id;
         track.playlists.push(copy);
@@ -974,6 +1536,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         set({
           selectedTrackId: trackId,
           selectedClip: null,
+          selectedNoteId: null,
           rangeSelection: null,
         });
       }
@@ -1008,7 +1571,10 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       });
       const project = get().project;
       if (project) {
-        set(selectionAfter(project, state.selectedTrackId, state.selectedClip));
+        set({
+          ...selectionAfter(project, state.selectedTrackId, state.selectedClip),
+          selectedNoteId: null,
+        });
       }
     },
 
@@ -1017,6 +1583,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     deleteSelection: () => {
       const state = get();
       if (!state.project) return;
+      const shuffle = state.editMode === 'shuffle';
 
       const range = state.rangeSelection;
       if (range && range.end - range.start > 0.005) {
@@ -1028,12 +1595,14 @@ export const useStudioStore = create<StudioState>()((set, get) => {
           for (const track of tracks) {
             const playlist = getActivePlaylist(track);
             clearRange(playlist.clips, start, end);
+            if (shuffle) repackClips(playlist.clips);
           }
         });
         const project = get().project;
         if (project) {
           set({
             rangeSelection: null,
+            selectedNoteId: null,
             ...selectionAfter(project, get().selectedTrackId, state.selectedClip),
           });
         }
@@ -1047,8 +1616,9 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         if (!playlist) return;
         const index = playlist.clips.findIndex((clip) => clip.id === target.clipId);
         if (index >= 0) playlist.clips.splice(index, 1);
+        if (shuffle) repackClips(playlist.clips);
       });
-      set({ selectedClip: null });
+      set({ selectedClip: null, selectedNoteId: null });
     },
 
     splitClip: (trackId, playlistId, clipId, time) => {
@@ -1062,6 +1632,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         set({
           selectedTrackId: trackId,
           selectedClip: { trackId, playlistId, clipId: rightId },
+          selectedNoteId: null,
           rangeSelection: null,
         });
       }
@@ -1131,13 +1702,25 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       state.mutate((draft) => {
         const { playlist } = findDraftPlaylist(draft, target.trackId, target.playlistId);
         if (!playlist) return;
-        const copy = duplicateClip(playlist.clips, target.clipId, newStart);
-        if (copy) newClipId = copy.id;
+        let start = newStart;
+        if (state.editMode === 'shuffle') {
+          start =
+            playlist.clips.reduce(
+              (max, clip) => Math.max(max, clip.start + clip.duration),
+              0,
+            ) + 0.1;
+        }
+        const copy = duplicateClip(playlist.clips, target.clipId, start);
+        if (copy) {
+          newClipId = copy.id;
+          if (state.editMode === 'shuffle') repackClips(playlist.clips);
+        }
       });
       if (newClipId) {
         set({
           selectedClip: { ...target, clipId: newClipId },
           selectedTrackId: target.trackId,
+          selectedNoteId: null,
           rangeSelection: null,
         });
       }
@@ -1168,11 +1751,12 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       const state = get();
       if (!state.project || files.length === 0) return;
       const projectId = state.project.id;
-      const startAt = Math.max(
-        0,
-        atTime ??
-          snapTime(state.project, state.playhead, state.editMode, state.snapDivision),
-      );
+      let startAt = Math.max(0, atTime ?? state.playhead);
+      if (state.editMode === 'shuffle') {
+        startAt = 0;
+      } else if (atTime === undefined && state.editMode === 'grid') {
+        startAt = snapTime(state.project, state.playhead, state.editMode, state.snapDivision);
+      }
       const ctx = audioEngine.getContext();
       type Imported = {
         asset: Asset;
@@ -1206,6 +1790,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
           );
           const clip: Clip = {
             id: uid('clip'),
+            kind: 'audio',
             assetId,
             name: file.name || asset.name,
             start: startAt,
@@ -1241,6 +1826,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
           playlistId: last.playlistId,
           clipId: last.clip.id,
         },
+        selectedNoteId: null,
         rangeSelection: null,
         rightOpen: true,
         rightTab: 'inspector',
@@ -1263,10 +1849,13 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         return;
       }
 
+      const audioTracks = state.project.tracks.filter(
+        (track) => track.type === 'audio',
+      );
       let trackId =
-        state.project.tracks.find((track) => track.armed)?.id ??
-        state.selectedTrackId ??
-        state.project.tracks[0]?.id ??
+        audioTracks.find((track) => track.armed)?.id ??
+        audioTracks.find((track) => track.id === state.selectedTrackId)?.id ??
+        audioTracks[0]?.id ??
         null;
       if (!trackId) {
         const newTrack = createTrack(state.project.tracks.length + 1);
@@ -1450,6 +2039,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
             getActivePlaylist(track);
           const clip: Clip = {
             id: uid('clip'),
+            kind: 'audio',
             assetId,
             name: asset.name,
             start: Math.max(0, startPos),
@@ -1460,6 +2050,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
             fadeOut: 0,
           };
           playlist.clips.push(clip);
+          if (get().editMode === 'shuffle') repackClips(playlist.clips);
           clipId = clip.id;
           targetTrackId = track.id;
           targetPlaylistId = playlist.id;
@@ -1472,6 +2063,7 @@ export const useStudioStore = create<StudioState>()((set, get) => {
               playlistId: targetPlaylistId,
               clipId,
             },
+            selectedNoteId: null,
             rangeSelection: null,
             rightOpen: true,
             rightTab: 'inspector',

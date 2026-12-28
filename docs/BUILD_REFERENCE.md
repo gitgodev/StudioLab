@@ -557,72 +557,104 @@ Offer an in-app “Audio diagnostics” panel showing sample rate, output latenc
 
 ## 12. Current state and next steps
 
-### Built in the first working prototype (0.1.0)
+### Built in 0.1.0
 
-- Local **landing + session dashboard** and a full **studio workspace**: header, transport/tool toolbar, timeline, track headers, collapsible inspector/markers/shortcuts sidebar, collapsible mixer, toasts, drag-and-drop overlay, dark/light themes.
-- **Original demo session** (“Neon Afterglow”) synthesized at 92 BPM: drums, sub bass, keys, lead, armed vocal track, five tracks across 16 bars, markers, a cycle region, a second playlist, EQ/compressor examples, automation, and a Bus A routing example.
-- **Audio engine:** transport clock with lead-in, clip scheduling with fades and gain, volume automation, per-track 3-band EQ + compressor, Bus A/B submix routing, master limiter, per-channel peak/RMS meters, click metronome, offline WAV bounce.
-- **Editing:** Select / Grabber / Trim / Range / Split tools, Slip / Grid modes with five snap values, drag across time and tracks, edge trim, split, duplicate, range delete, clip gain and fades, multi-step undo/redo with gesture coalescing.
-- **Pro Tools-inspired depth:** multiple playlists per track, timeline markers, volume automation points, insert effects, output routing, channel strips, keyboard shortcuts, session inspector.
-- **I/O:** audio file import (picker or drag/drop), microphone recording through MediaRecorder → decode → new clip, autosave, reload recovery, stereo 16-bit WAV export.
-- **Tests:** 26 unit tests covering WAV encoding, waveform peaks, clip gain/fade envelopes, clip operations, musical time helpers, arrangement summaries, and automation interpolation.
+- Local **landing + session dashboard** and full **studio workspace**: header, transport/tool toolbar, timeline, track headers, inspector/markers/shortcuts sidebar, collapsible mixer, dark/light themes.
+- **Original demo session** (“Neon Afterglow”) synthesized at 92 BPM, with playlists, markers, cycle region, EQ/compressor, automation, and Bus A routing.
+- **Audio engine:** transport clock, clip scheduling with fades and gain, volume automation, EQ + compressor, Bus A/B, master limiter, peak/RMS meters, metronome, WAV bounce.
+- **Editing:** Select / Grabber / Trim / Range / Split tools, Slip / Grid modes, drag across time/tracks, trim, split, duplicate, range delete, clip gain/fades, undo/redo with gesture coalescing.
+- **I/O:** audio import, microphone recording, autosave to IndexedDB, reload recovery, stereo 16-bit WAV export.
 
-### Known limitations in 0.1.0
+### Built in 0.2.0
 
-- Tempo/meter changes update the grid and snap spacing; existing clips remain at their timeline positions (no time-stretch or tick-based clip relocation yet).
-- Playback reschedules on structural edits (clip moves, playlist switches, effect changes) rather than crossfading seamlessly.
-- Recording uses MediaRecorder + decode, not sample-accurate AudioWorklet capture with latency compensation.
-- No MIDI, comping/take lanes, Shuffle/Spot modes, sends/returns, VCA groups, audio scrubbing, project archive import/export, cloud sync, or collaboration.
-- Audio blobs use IndexedDB, not OPFS; very large sessions will hit memory/quota limits sooner.
-- No cloud, accounts, community, or sharing pages.
+- **MIDI instruments + piano roll:** instrument tracks with four built-in Web Audio instruments (*Studio Keys*, *Sub Bass*, *Pulse Lead*, *Drum Kit*), per-track level/attack/release/cutoff, a draw/move/resize/erase piano roll with velocity and instrument controls, MIDI clip previews on the timeline, and MIDI clips that can be split/trimmed/range-cut/duplicated/comped like audio clips. Adding an instrument track creates a 4-bar MIDI clip at the playhead and opens the Piano Roll.
+- **Take comping:** new bottom-dock **Take Comp** panel. Active playlist is the COMP target; other playlists are TAKE lanes. Drag across a take lane to copy that range into the comp (non-destructive, replaces only the selected range in the comp), Erase tool for comp lane ranges, New Comp / New Take actions, waveform previews in lanes, audio + MIDI support.
+- **Shuffle and Spot modes:** toolbar now has Slip / Grid / Shuffle / Spot.
+  - Shuffle: clips stay packed end-to-end; moves reorder by pointer position, trims ripple following clips, deletes close the gap, cross-track drops insert and repack; duplicate appends at the end.
+  - Spot: clicking a clip opens a placement dialog accepting `bar|beat|tick` (one-based) or seconds, with live preview, Enter to place, Esc to cancel.
+- **Sends + returns:** two fixed aux returns — convolution reverb (generated 2.7 s stereo impulse) and feedback delay with live delay time/feedback and damped repeats. Each track has Pre/Post send slots for both returns; mixer now includes FX return strips with faders/meters/counts; Inspector includes Sends and Returns sections. Offline bounce adds a 2.6 s tail when sends are active.
+- **VCA groups:** create/rename/delete VCA groups in the Inspector, assign tracks via the Track panel, ride group faders in new mixer VCA strips. VCA gain offsets member levels (after automation, before inserts/fader) without carrying audio; included in playback, meters, and export.
+- **Model/schema v2:** `clip.kind` (`audio` | `midi`) with optional `notes`; `track.type` (`audio` | `instrument`), `instrument`, `sends`, `vcaGroupId`; `project.returns` and `project.vcas`. Sessions saved by 0.1.x are migrated automatically on open.
+- **Demo updated:** six tracks / fifteen clips — adds a *Midnight Keys* instrument track with two 4-bar MIDI clips, two VCA groups (*Rhythm VCA*, *Synth VCA*), two FX returns with live sends, and two extra MIDI/pink color cues.
+- **Tests:** 48 unit tests across seven files: WAV encoding, waveform peaks, clip envelopes, audio and MIDI clip operations, shuffle/comp helpers, Spot parsing, MIDI helpers, schema migration, musical time helpers, summary, and automation interpolation. Browser-verified: MIDI add/drag/resize/delete + playback levels, drum-kit synth output, comping into a new comp, Spot placement, Shuffle reorder + trim ripple, send/return/VCA live gain updates, WAV bounce including MIDI/returns/VCA, incremental autosave/reload.
+
+### Known limitations in 0.2.0
+
+- MIDI notes are stored in seconds relative to clip start (same model as audio clips); tempo/meter changes do not relocate existing clips/notes, and there is no tempo map or time-stretch yet.
+- No MIDI controller/keyboard input recording, quantize/transpose commands, or MIDI step/loop recording yet.
+- Take comping is manual range copying from playlist lanes; automatic loop-record pass splitting into new takes is not automatic yet.
+- Shuffle implements contiguous reorder/ripple/close-gap semantics but not the full Pro Tools family of Shuffle behaviors; Spot placement works via the click dialog (not for trims/drops).
+- Sends are limited to the two built-in returns; no user-added returns/plugins, send automation, or sends on returns. Reverb character/length is fixed.
+- VCA groups are a single flat offset; no nested VCAs, VCA trim automation, or VCA on returns/buses.
+- Structural edits while playing still rebuild/reschedule from the current position rather than crossfading seamlessly; recording uses MediaRecorder + decode, not sample-accurate AudioWorklet capture with latency compensation.
+- Still absent: audio scrubbing, batch/crossfades, folder tracks, stems/MP3 bounce, project archive import/export, OPFS blobs, cloud sync, collaboration, accounts, sharing/community, mobile-first layout.
+- Audio blobs remain in IndexedDB; large sessions hit memory/quota limits sooner than with OPFS.
+- Desktop Chromium remains the primary tested target; Safari/Firefox need device testing.
 
 ### Next steps
 
-1. Validate microphone recording and Safari/Firefox behavior on real devices.
-2. Add project archive import/export (zip with project JSON + audio assets) and OPFS blob storage.
-3. Build the MIDI layer: instrument tracks, piano roll, built-in synth/drum sampler, MIDI input, tempo map.
-4. Add sends/returns and a proper reverb/delay; show gain reduction and clip indicators.
-5. Improve audio precision: sample-accurate capture, fade accuracy when starting mid-clip, seamless structural edits, and loop recording/take comping.
-6. Add cloud sync, sharing, and collaboration in later phases.
+1. Validate microphone/recording and Web Audio/MediaRecorder behavior on Safari and Firefox with real devices.
+2. MIDI controller input, loop/step recording, tempo map, quantize/transpose tools.
+3. Automatic loop-record take splitting + better comping ergonomics (crossfades, quick selects, take naming).
+4. More returns/effects, send automation, gain-reduction meters, clip indicators; VCA trim/nested groups and folder tracks.
+5. Project archive import/export (JSON + audio assets zip) and OPFS blob storage.
+6. Sample-accurate capture, seamless live structural edits, and export stems/MP3.
+7. Cloud sync, sharing pages, and collaboration in later phases.
 
 ---
 
-## Appendix A — Actual repository layout (0.1.0)
+## Appendix A — Actual repository layout (0.2.0)
 
 ```text
 StudioLab/
 ├── docs/
 │   ├── BUILD_REFERENCE.md
-│   └── STUDIO_REFERENCE_ANALYSIS.md
+│   ├── STUDIO_REFERENCE_ANALYSIS.md
+│   └── screenshots/           # studio, piano roll, comping, landing
 ├── reference/
 │   ├── README.md              # rules for snapshots; no PII
 │   └── *.mhtml                # ignored raw captures (account data)
 ├── src/
 │   ├── App.tsx                # hash routing, session open/close, transport loop
 │   ├── main.tsx               # entry point
-│   ├── types.ts               # document + UI types
+│   ├── types.ts               # document (schema v2) + UI types
 │   ├── styles.css             # base/theme tokens, shared controls, landing
-│   ├── studio.css             # studio workspace, timeline, sidebar, mixer
+│   ├── studio.css             # studio workspace, timeline, sidebar, mixer, v0.2 panels
 │   ├── audio/
-│   │   ├── engine.ts          # realtime graph, transport, scheduling, meters
-│   │   ├── render.ts          # offline stereo WAV mixdown
+│   │   ├── engine.ts          # realtime graph, MIDI + audio scheduling, sends/returns, VCA, meters
+│   │   ├── synth.ts           # built-in keys/bass/lead/drum synth voices
+│   │   ├── returns.ts         # convolution reverb + feedback delay chains
+│   │   ├── envelope.ts        # clip gain/fade envelope scheduling + tests
+│   │   ├── waveform.ts        # shared waveform canvas renderer
+│   │   ├── render.ts          # offline stereo WAV mixdown (MIDI + sends + returns + VCA)
 │   │   ├── wav.ts             # PCM16 WAV encoder + peak analysis
-│   │   └── demo.ts            # procedural demo session
+│   │   └── demo.ts            # procedural demo session + MIDI track + routing
 │   ├── components/
 │   │   ├── Dashboard.tsx
-│   │   ├── Studio.tsx         # studio shell + shortcuts + drag/drop
-│   │   ├── StudioHeader.tsx
-│   │   ├── TransportBar.tsx
-│   │   ├── RightSidebar.tsx   # inspector, markers, shortcuts
-│   │   ├── MixerPanel.tsx
+│   │   ├── Studio.tsx         # studio shell, shortcuts, drag/drop, bottom dock
+│   │   ├── StudioHeader.tsx   # Add Track menu, dock toggles
+│   │   ├── TransportBar.tsx   # tools, Slip/Grid/Shuffle/Spot, transport, master
+│   │   ├── DockHeader.tsx     # Mixer / Piano Roll / Take Comp tabs
+│   │   ├── MixerPanel.tsx     # VCA, tracks, buses, FX returns, master
+│   │   ├── PianoRollPanel.tsx # note editor + instrument controls
+│   │   ├── CompPanel.tsx      # comp target + take lanes + range comping
+│   │   ├── SpotDialog.tsx     # exact bar|beat|tick or seconds placement
+│   │   ├── RightSidebar.tsx   # clip/track/instrument/sends/playlists/session/returns/VCAs
 │   │   ├── common.tsx         # editable fields, live sliders, meters, toast
 │   │   └── timeline/
 │   │       ├── TimelineArea.tsx
 │   │       ├── Ruler.tsx
 │   │       ├── TrackHeader.tsx
-│   │       ├── ClipView.tsx
-│   │       └── AutomationLane.tsx
-│   ├── lib/                   # pure helpers + unit tests
+│   │       ├── ClipView.tsx   # waveform/MIDI preview, fades, shuffle/spot drags
+│   │       ├── AutomationLane.tsx
+│   │       └── layout.ts
+│   ├── lib/
+│   │   ├── project.ts         # model defaults, schema migration, time helpers
+│   │   ├── clipOps.ts         # audio + MIDI split/range/duplicate operations
+│   │   ├── arrange.ts         # shuffle repack/move, comp range copying
+│   │   ├── midi.ts            # pitch helpers, Spot time parsing/formatting
+│   │   ├── shortcuts.ts
+│   │   └── *.test.ts
 │   ├── store/useStudioStore.ts
 │   └── storage/db.ts          # IndexedDB projects + blobs
 ├── tests/fixtures/            # generated test audio

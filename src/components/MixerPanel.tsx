@@ -1,8 +1,8 @@
-import { SlidersHorizontal, X } from 'lucide-react';
 import { formatDb } from '../lib/project';
 import { useStudioStore } from '../store/useStudioStore';
-import type { Bus, Track } from '../types';
+import type { Bus, ReturnTrack, Track, VcaGroup } from '../types';
 import { LiveSlider, Meter } from './common';
+import { DockHeader } from './DockHeader';
 
 function formatPan(pan: number): string {
   if (Math.abs(pan) < 0.01) return 'C';
@@ -273,40 +273,147 @@ function MasterStrip() {
   );
 }
 
+function VcaStrip({ vca, members }: { vca: VcaGroup; members: number }) {
+  return (
+    <div
+      className="strip strip-vca"
+      style={{ ['--track-color' as string]: '#b08cff' }}
+    >
+      <div className="strip-head">
+        <span className="strip-color" aria-hidden="true" />
+        <span className="strip-kind">VCA</span>
+        <span className="strip-name" title={vca.name}>
+          {vca.name}
+        </span>
+      </div>
+      <div className="strip-route strip-route-static">
+        <span>
+          {members} track{members === 1 ? '' : 's'}
+        </span>
+      </div>
+      <div className="strip-fader-row">
+        <div className="vca-rail" aria-hidden="true">
+          <span>VCA</span>
+        </div>
+        <div className="fader-well">
+          <LiveSlider
+            value={vca.gainDb}
+            min={-60}
+            max={6}
+            step={0.1}
+            resetTo={0}
+            className="fader-vertical"
+            ariaLabel={`${vca.name} VCA fader`}
+            title="VCA offset — double-click to reset to 0 dB"
+            apply={(draft, value) => {
+              const target = draft.vcas.find((item) => item.id === vca.id);
+              if (target) target.gainDb = value;
+            }}
+          />
+        </div>
+        <div className="strip-fader-meta">
+          <span className="strip-db">{formatDb(vca.gainDb)}</span>
+          <span className="strip-pan-readout">OFFSET</span>
+        </div>
+      </div>
+      <div className="strip-bus-note">
+        Offsets member faders; audio still follows each track&apos;s own path.
+      </div>
+      <div className="strip-fx-row">
+        <span className="strip-footnote">control only</span>
+      </div>
+    </div>
+  );
+}
+
+function ReturnStrip({
+  ret,
+  activeSends,
+}: {
+  ret: ReturnTrack;
+  activeSends: number;
+}) {
+  const isActive = activeSends > 0 && ret.gainDb > -59.9;
+  return (
+    <div
+      className={`strip strip-return ${isActive ? '' : 'is-idle'}`}
+      style={{ ['--track-color' as string]: 'var(--accent-2)' }}
+    >
+      <div className="strip-head">
+        <span className="strip-color" aria-hidden="true" />
+        <span className="strip-kind">FX</span>
+        <span className="strip-name" title={ret.name}>
+          {ret.name}
+        </span>
+      </div>
+      <div className="strip-route strip-route-static">
+        <span>{ret.effect === 'reverb' ? 'Convolution' : 'Feedback delay'}</span>
+      </div>
+      <div className="strip-fader-row">
+        <Meter id={ret.id} className="meter-strip" />
+        <div className="fader-well">
+          <LiveSlider
+            value={ret.gainDb}
+            min={-60}
+            max={6}
+            step={0.1}
+            resetTo={0}
+            className="fader-vertical"
+            ariaLabel={`${ret.name} return fader`}
+            title="Aux return fader — double-click to reset to 0 dB"
+            apply={(draft, value) => {
+              const target = draft.returns.find((item) => item.id === ret.id);
+              if (target) target.gainDb = value;
+            }}
+          />
+        </div>
+        <div className="strip-fader-meta">
+          <span className="strip-db">{formatDb(ret.gainDb)}</span>
+          <span className="strip-pan-readout">WET</span>
+        </div>
+      </div>
+      <div className="strip-bus-note">
+        {activeSends === 0
+          ? 'No active sends · raise a Send in the Inspector'
+          : `${activeSends} active send${activeSends === 1 ? '' : 's'} → ${ret.name}`}
+      </div>
+      <div className="strip-fx-row">
+        <span className="strip-footnote">aux return → master</span>
+      </div>
+    </div>
+  );
+}
+
 export function MixerPanel() {
   const project = useStudioStore((state) => state.project);
   const selectedTrackId = useStudioStore((state) => state.selectedTrackId);
-  const toggleMixer = useStudioStore((state) => state.toggleMixer);
   if (!project) return null;
 
   return (
     <section className="mixer-panel" aria-label="Mixer">
-      <div className="mixer-topline">
-        <div className="mixer-title">
-          <SlidersHorizontal size={14} />
-          <strong>Mixer</strong>
-          <span>Inserts → Pan → Buses → Master</span>
-        </div>
-        <div className="mixer-legend">
-          <span>
-            <i className="legend-dot eq" /> EQ
-          </span>
-          <span>
-            <i className="legend-dot comp" /> Compressor
-          </span>
-          <span>Double-click a fader to reset</span>
-        </div>
-        <button
-          type="button"
-          className="icon-button icon-button-sm"
-          title="Hide mixer"
-          aria-label="Hide mixer"
-          onClick={toggleMixer}
-        >
-          <X size={15} />
-        </button>
-      </div>
+      <DockHeader
+        info={
+          <div className="mixer-legend">
+            <span>
+              <i className="legend-dot eq" /> EQ
+            </span>
+            <span>
+              <i className="legend-dot comp" /> Compressor
+            </span>
+            <span>VCAs → Tracks → Buses / FX Returns → Master · double-click faders to reset</span>
+          </div>
+        }
+      />
       <div className="mixer-strips">
+        {project.vcas.map((vca) => (
+          <VcaStrip
+            key={vca.id}
+            vca={vca}
+            members={
+              project.tracks.filter((track) => track.vcaGroupId === vca.id).length
+            }
+          />
+        ))}
         {project.tracks.map((track, index) => (
           <TrackStrip
             key={track.id}
@@ -321,6 +428,19 @@ export function MixerPanel() {
             key={bus.id}
             bus={bus}
             routedCount={project.tracks.filter((track) => track.output === bus.id).length}
+          />
+        ))}
+        {project.returns.map((ret) => (
+          <ReturnStrip
+            key={ret.id}
+            ret={ret}
+            activeSends={
+              project.tracks.filter((track) =>
+                track.sends.some(
+                  (send) => send.returnId === ret.id && send.gainDb > -59.9,
+                ),
+              ).length
+            }
           />
         ))}
         <MasterStrip />

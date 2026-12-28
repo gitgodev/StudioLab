@@ -4,8 +4,11 @@ import { STUDIO_IMPORT_INPUT_ID } from '../lib/constants';
 import { snapTime } from '../lib/project';
 import { useStudioStore } from '../store/useStudioStore';
 import { Logo, ToastView } from './common';
+import { CompPanel } from './CompPanel';
 import { MixerPanel } from './MixerPanel';
+import { PianoRollPanel } from './PianoRollPanel';
 import { RightSidebar } from './RightSidebar';
+import { SpotDialog } from './SpotDialog';
 import { StudioHeader } from './StudioHeader';
 import { TimelineArea } from './timeline/TimelineArea';
 import { TransportBar } from './TransportBar';
@@ -20,7 +23,7 @@ function isAudioFile(file: File): boolean {
 export function Studio() {
   const project = useStudioStore((state) => state.project);
   const rightOpen = useStudioStore((state) => state.rightOpen);
-  const showMixer = useStudioStore((state) => state.showMixer);
+  const bottomPanel = useStudioStore((state) => state.bottomPanel);
   const opening = useStudioStore((state) => state.opening);
   const importAudioFiles = useStudioStore((state) => state.importAudioFiles);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -108,7 +111,13 @@ export function Studio() {
       }
       if (key === 'Escape') {
         event.preventDefault();
-        state.clearSelection();
+        if (state.spotDialog) {
+          state.closeSpotDialog();
+        } else if (state.bottomPanel === 'pianoRoll' && state.selectedNoteId) {
+          state.selectNote(null);
+        } else {
+          state.clearSelection();
+        }
         return;
       }
       if (event.altKey) return;
@@ -144,7 +153,11 @@ export function Studio() {
         case 'delete':
         case 'backspace':
           event.preventDefault();
-          state.deleteSelection();
+          if (state.bottomPanel === 'pianoRoll' && state.selectedNoteId) {
+            state.deleteSelectedNote();
+          } else {
+            state.deleteSelection();
+          }
           break;
         case '?':
           state.openRightTab('shortcuts');
@@ -276,7 +289,11 @@ export function Studio() {
         {rightOpen ? <RightSidebar /> : null}
       </div>
 
-      {showMixer ? <MixerPanel /> : null}
+      {bottomPanel === 'mixer' ? <MixerPanel /> : null}
+      {bottomPanel === 'pianoRoll' ? <PianoRollPanel /> : null}
+      {bottomPanel === 'comp' ? <CompPanel /> : null}
+
+      <SpotDialog />
 
       <input
         id={STUDIO_IMPORT_INPUT_ID}

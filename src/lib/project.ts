@@ -6,13 +6,19 @@ import {
   type Bus,
   type Clip,
   type EditMode,
+  type InstrumentSettings,
+  type InstrumentType,
+  type MidiNote,
   type Playlist,
   type Project,
   type ProjectSummary,
+  type ReturnTrack,
   type SelectedClip,
   type SnapDivision,
   type Track,
   type TrackEffects,
+  type TrackSend,
+  type VcaGroup,
 } from '../types';
 
 export function uid(prefix = 'id'): string {
@@ -159,7 +165,8 @@ export function findClip(
   return { track, playlist, clip };
 }
 
-export function findAsset(project: Project, assetId: string): Asset | undefined {
+export function findAsset(project: Project, assetId: string | undefined): Asset | undefined {
+  if (!assetId) return undefined;
   return project.assets.find((asset) => asset.id === assetId);
 }
 
@@ -216,6 +223,103 @@ export function createPlaylist(name = 'Main'): Playlist {
   return { id: uid('pl'), name, clips: [] };
 }
 
+export const DEFAULT_RETURN_IDS = {
+  reverb: 'ret-reverb',
+  delay: 'ret-delay',
+} as const;
+
+export function createDefaultReturns(): ReturnTrack[] {
+  return [
+    {
+      id: DEFAULT_RETURN_IDS.reverb,
+      name: 'Reverb',
+      gainDb: 0,
+      effect: 'reverb',
+      params: { delayTime: 0.3, feedback: 0.3 },
+    },
+    {
+      id: DEFAULT_RETURN_IDS.delay,
+      name: 'Delay',
+      gainDb: -3,
+      effect: 'delay',
+      params: { delayTime: 0.45, feedback: 0.36 },
+    },
+  ];
+}
+
+export function createDefaultSends(): TrackSend[] {
+  return createDefaultReturns().map((ret) => ({
+    id: uid('snd'),
+    returnId: ret.id,
+    gainDb: -60,
+    preFader: false,
+  }));
+}
+
+export const INSTRUMENT_INFO: Record<
+  InstrumentType,
+  { label: string; short: string; description: string }
+> = {
+  keys: {
+    label: 'Studio Keys',
+    short: 'KEYS',
+    description: 'Warm polyphonic keys with a soft filter and gentle tremolo.',
+  },
+  bass: {
+    label: 'Sub Bass',
+    short: 'BASS',
+    description: 'Round low-end bass synth with a sine sub layer.',
+  },
+  lead: {
+    label: 'Pulse Lead',
+    short: 'LEAD',
+    description: 'Bright detuned saw and square lead for hooks and riffs.',
+  },
+  drums: {
+    label: 'Drum Kit',
+    short: 'DRUMS',
+    description: 'Synth kit: C2 kick, D2 snare, D#2 clap, F#2 hat, A#2 open hat.',
+  },
+};
+
+export function defaultInstrument(type: InstrumentType): InstrumentSettings {
+  switch (type) {
+    case 'bass':
+      return { type, gainDb: 0, attack: 0.006, release: 0.14, cutoff: 750 };
+    case 'lead':
+      return { type, gainDb: -2, attack: 0.01, release: 0.18, cutoff: 3400 };
+    case 'drums':
+      return { type, gainDb: 0, attack: 0.002, release: 0.08, cutoff: 6000 };
+    case 'keys':
+    default:
+      return { type: 'keys', gainDb: -3, attack: 0.02, release: 0.25, cutoff: 2600 };
+  }
+}
+
+export function cloneMidiNotes(notes: MidiNote[] | undefined): MidiNote[] {
+  return (notes ?? []).map((note) => ({ ...note }));
+}
+
+export function createMidiClip(
+  name: string,
+  start: number,
+  duration: number,
+  notes: MidiNote[] = [],
+): Clip {
+  return {
+    id: uid('clip'),
+    kind: 'midi',
+    name,
+    start: Math.max(0, start),
+    duration: Math.max(0.1, duration),
+    offset: 0,
+    gainDb: 0,
+    fadeIn: 0,
+    fadeOut: 0,
+    notes,
+  };
+}
+
 export function createTrack(
   index: number,
   name?: string,
@@ -238,8 +342,25 @@ export function createTrack(
     playlists: [playlist],
     activePlaylistId: playlist.id,
     automation: [],
+    sends: createDefaultSends(),
+    vcaGroupId: null,
     ...overrides,
   };
+}
+
+export function createInstrumentTrack(
+  index: number,
+  instrumentType: InstrumentType,
+  name?: string,
+  color?: string,
+  overrides: Partial<Track> = {},
+): Track {
+  const info = INSTRUMENT_INFO[instrumentType];
+  return createTrack(index, name ?? info.label, color, {
+    type: 'instrument',
+    instrument: defaultInstrument(instrumentType),
+    ...overrides,
+  });
 }
 
 export function createDefaultBuses(): Bus[] {
@@ -254,7 +375,7 @@ export function createEmptyProject(title = 'Untitled Session'): Project {
   const firstTrack = createTrack(1, 'Audio 1');
   return {
     id: uid('prj'),
-    schemaVersion: 1,
+    schemaVersion: 2,
     title,
     bpm: 92,
     timeSigNum: 4,
@@ -262,6 +383,8 @@ export function createEmptyProject(title = 'Untitled Session'): Project {
     key: DEFAULT_KEY,
     tracks: [firstTrack],
     buses: createDefaultBuses(),
+    returns: createDefaultReturns(),
+    vcas: [],
     assets: [],
     markers: [],
     cycle: { enabled: false, start: 0, end: 0 },
@@ -269,6 +392,111 @@ export function createEmptyProject(title = 'Untitled Session'): Project {
     createdAt: now,
     updatedAt: now,
   };
+}
+
+function normalizeClip(clip: Clip): Clip {
+  const legacy = clip as Clip & { kind?: 'audio' | 'midi'; assetId?: string };
+  const kind: 'audio' | 'midi' =
+    legacy.kind ?? (legacy.assetId ? 'audio' : 'midi');
+  const base: Clip = {
+    ...clip,
+    kind,
+    assetId: kind === 'audio' ? legacy.assetId : undefined,
+    offset: kind === 'audio' ? clip.offset ?? 0 : 0,
+    gainDb: clip.gainDb ?? 0,
+    fadeIn: clip.fadeIn ?? 0,
+    fadeOut: clip.fadeOut ?? 0,
+  };
+  if (kind === 'midi') {
+    base.notes = (clip.notes ?? []).map((note) => ({ ...note }));
+  } else {
+    delete base.notes;
+  }
+  normalizeClipFades(base);
+  return base;
+}
+
+/** Brings sessions created by earlier schema versions up to the current shape. */
+export function migrateProject(input: Project): Project {
+  const project = { ...input } as Project;
+  project.schemaVersion = 2;
+  project.returns =
+    Array.isArray(project.returns) && project.returns.length > 0
+      ? project.returns.map((ret) => ({
+          ...ret,
+          params: {
+            delayTime: clamp(ret.params?.delayTime ?? 0.45, 0.05, 2),
+            feedback: clamp(ret.params?.feedback ?? 0.36, 0, 0.85),
+          },
+        }))
+      : createDefaultReturns();
+  project.vcas = Array.isArray(project.vcas) ? project.vcas : [];
+  project.buses =
+    Array.isArray(project.buses) && project.buses.length > 0
+      ? project.buses
+      : createDefaultBuses();
+  project.assets = Array.isArray(project.assets) ? project.assets : [];
+  project.markers = Array.isArray(project.markers) ? project.markers : [];
+  project.cycle = project.cycle ?? { enabled: false, start: 0, end: 0 };
+  const master = project.master ?? { gainDb: 0, limiter: true };
+  project.master = {
+    gainDb: master.gainDb ?? 0,
+    limiter: master.limiter ?? true,
+  };
+
+  project.tracks = (project.tracks ?? []).map((rawTrack) => {
+    const legacy = rawTrack as Track & {
+      sends?: TrackSend[];
+      vcaGroupId?: string | null;
+      instrument?: InstrumentSettings;
+    };
+    const isInstrument = legacy.type === 'instrument';
+    const instrument = isInstrument
+      ? {
+          ...defaultInstrument(legacy.instrument?.type ?? 'keys'),
+          ...(legacy.instrument ?? {}),
+        }
+      : undefined;
+    const existingSends = Array.isArray(legacy.sends) ? legacy.sends : [];
+    const sends: TrackSend[] = project.returns.map((ret) => {
+      const existing = existingSends.find((send) => send.returnId === ret.id);
+      return existing
+        ? {
+            ...existing,
+            gainDb: clamp(existing.gainDb ?? -60, -60, 6),
+            preFader: Boolean(existing.preFader),
+          }
+        : {
+            id: uid('snd'),
+            returnId: ret.id,
+            gainDb: -60,
+            preFader: false,
+          };
+    });
+    const playlists =
+      Array.isArray(rawTrack.playlists) && rawTrack.playlists.length > 0
+        ? rawTrack.playlists.map((playlist) => ({
+            ...playlist,
+            clips: (playlist.clips ?? []).map(normalizeClip),
+          }))
+        : [createPlaylist('Main')];
+    return {
+      ...legacy,
+      type: isInstrument ? 'instrument' : 'audio',
+      effects: { ...defaultEffects(), ...(legacy.effects ?? {}) },
+      playlists,
+      activePlaylistId: playlists.some(
+        (playlist) => playlist.id === legacy.activePlaylistId,
+      )
+        ? legacy.activePlaylistId
+        : playlists[0].id,
+      automation: Array.isArray(legacy.automation) ? legacy.automation : [],
+      instrument,
+      sends,
+      vcaGroupId: legacy.vcaGroupId ?? null,
+    };
+  });
+  return project;
 }
 
 export function summarizeProject(project: Project): ProjectSummary {

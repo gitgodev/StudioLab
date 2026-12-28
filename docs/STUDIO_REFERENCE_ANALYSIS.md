@@ -156,3 +156,16 @@ The first implementation is a **local-first browser studio prototype** with:
 - [ ] Keep raw captures out of git (`reference/raw/`, or ignored files).
 - [ ] Never use account data from `window.fromAPI` in fixtures, screenshots, or demos.
 - [ ] Use only original or clearly licensed audio in the demo session.
+
+## 7. Implementation update — 0.2.0
+
+Implemented from the Pro Tools depth matrix:
+
+- **MIDI / instruments:** Studio Keys, Sub Bass, Pulse Lead, and Drum Kit instrument tracks; draw/move/resize/erase piano roll; velocity and instrument controls.
+- **Playlists / takes:** Take Comp panel with comp target + take lanes; range comping copies take material into the active comp non-destructively; erase tool removes comp ranges; New Comp / New Take actions.
+- **Edit modes:** Shuffle (ripple/repack/reorder/close-gap semantics) and Spot (exact `bar|beat|tick` or seconds placement dialog) added alongside Slip and Grid.
+- **Routing:** two aux returns — convolution Reverb and feedback Delay — with Pre/Post sends on every track, FX return strips in the Mixer, and live delay time/feedback control.
+- **Mix automation / gain:** flat VCA groups with group faders in the Mixer that offset member tracks without carrying audio; gain included in playback and export.
+- **Model:** schema v2 with automatic migration of 0.1.x sessions; MIDI clips can be split, trimmed, range-cut, duplicated, and comped.
+
+Still deferred from the matrix: Shuffle/Spot trim variants, true loop-record take auto-splitting, comp crossfades, MIDI controller input, tempo map, quantization/transposition commands, user-added returns/plugins, send automation, VCA trim/nested groups, folder tracks, scrubber/pencil/glue tools, advanced metering, project archive import/export, cloud sync, and collaboration.

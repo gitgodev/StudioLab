@@ -1,4 +1,4 @@
-import { Layers } from 'lucide-react';
+import { Layers, Music2 } from 'lucide-react';
 import { formatDb } from '../../lib/project';
 import { useStudioStore } from '../../store/useStudioStore';
 import type { Track } from '../../types';
@@ -31,6 +31,7 @@ export function TrackHeader({
   const openRightTab = useStudioStore((state) => state.openRightTab);
   const automationOpen = useStudioStore((state) => state.automationOpen);
   const toggleAutomationOpen = useStudioStore((state) => state.toggleAutomationOpen);
+  const openBottomPanel = useStudioStore((state) => state.openBottomPanel);
 
   const handleHeaderClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
@@ -87,19 +88,35 @@ export function TrackHeader({
           >
             S
           </button>
-          <button
-            type="button"
-            className={`th-toggle arm ${track.armed ? 'on' : ''}`}
-            title="Record arm — record goes to this track"
-            aria-label={`Arm ${track.name} for recording`}
-            aria-pressed={track.armed}
-            onClick={(event) => {
-              event.stopPropagation();
-              toggleArm(track.id);
-            }}
-          >
-            R
-          </button>
+          {track.type === 'instrument' ? (
+            <button
+              type="button"
+              className="th-toggle midi"
+              title="MIDI instrument track — open in Piano Roll"
+              aria-label={`Open ${track.name} in Piano Roll`}
+              onClick={(event) => {
+                event.stopPropagation();
+                selectTrack(track.id);
+                openBottomPanel('pianoRoll');
+              }}
+            >
+              <Music2 size={11} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`th-toggle arm ${track.armed ? 'on' : ''}`}
+              title="Record arm — record goes to this track"
+              aria-label={`Arm ${track.name} for recording`}
+              aria-pressed={track.armed}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleArm(track.id);
+              }}
+            >
+              R
+            </button>
+          )}
         </div>
       </div>
 

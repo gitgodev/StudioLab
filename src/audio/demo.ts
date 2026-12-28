@@ -2,9 +2,19 @@
  * Original, procedurally synthesized demo session.
  * No third-party audio, loops, or BandLab assets are used.
  */
-import { createDefaultBuses, createEmptyProject, createPlaylist, createTrack, uid } from '../lib/project';
+import {
+  createDefaultBuses,
+  createEmptyProject,
+  createInstrumentTrack,
+  createMidiClip,
+  createPlaylist,
+  createTrack,
+  DEFAULT_RETURN_IDS,
+  uid,
+} from '../lib/project';
+import { makeMidiNote } from '../lib/midi';
 import { computePeaks, encodePcm16Wav } from './wav';
-import type { Asset, Clip, Project } from '../types';
+import type { Asset, Clip, MidiNote, Project } from '../types';
 
 const SAMPLE_RATE = 44100;
 const DEMO_BPM = 92;
@@ -327,6 +337,7 @@ function buildLead(): Float32Array {
 function repeatClip(asset: Asset, start: number, name?: string): Clip {
   return {
     id: uid('clip'),
+    kind: 'audio',
     assetId: asset.id,
     name: name ?? asset.name,
     start,
@@ -336,6 +347,37 @@ function repeatClip(asset: Asset, start: number, name?: string): Clip {
     fadeIn: 0,
     fadeOut: 0,
   };
+}
+
+/** A four-bar arpeggio + pad figure for the demo's MIDI instrument track. */
+function buildMidiKeysNotes(): MidiNote[] {
+  const chords = [
+    [57, 60, 64, 67], // Am7
+    [53, 57, 60, 64], // Fmaj7
+    [48, 52, 55, 59], // Cmaj7
+    [55, 59, 62, 64], // G6
+  ];
+  const pattern = [0, 1, 2, 3, 2, 1, 2, 3];
+  const notes: MidiNote[] = [];
+  for (let bar = 0; bar < 4; bar += 1) {
+    const barStart = bar * BAR_SECONDS;
+    const chord = chords[bar];
+    // Eighth-note arpeggio one octave above the pad.
+    pattern.forEach((toneIndex, step) => {
+      notes.push(
+        makeMidiNote(
+          chord[toneIndex] + 12,
+          barStart + step * (BEAT_SECONDS / 2),
+          BEAT_SECONDS * 0.44,
+          step % 2 === 0 ? 92 : 78,
+        ),
+      );
+    });
+    // Sustained pad notes underneath.
+    notes.push(makeMidiNote(chord[0], barStart, BAR_SECONDS * 0.92, 64));
+    notes.push(makeMidiNote(chord[2], barStart, BAR_SECONDS * 0.92, 58));
+  }
+  return notes;
 }
 
 export interface DemoBundle {
@@ -385,7 +427,18 @@ export function createDemoSession(): DemoBundle {
     },
   });
   const lead = createTrack(4, 'Lead', '#5fb7ff', { gainDb: -4 });
-  const vocal = createTrack(5, 'Vocal (record here)', '#5fd6b4', {
+  const midiKeys = createInstrumentTrack(5, 'keys', 'Midnight Keys', '#ff7ac8', {
+    gainDb: -5,
+    pan: 0.14,
+    instrument: {
+      type: 'keys',
+      gainDb: -2,
+      attack: 0.012,
+      release: 0.3,
+      cutoff: 2500,
+    },
+  });
+  const vocal = createTrack(6, 'Vocal (record here)', '#5fd6b4', {
     armed: true,
     gainDb: 0,
   });
@@ -408,6 +461,18 @@ export function createDemoSession(): DemoBundle {
   // Lead enters at the hook.
   for (const bar of [8, 12]) addClip(lead, leadFinal.asset, bar);
 
+  // MIDI instrument clips in the hook and outro.
+  const midiPlaylist = midiKeys.playlists[0];
+  for (const bar of [8, 12]) {
+    const clip = createMidiClip(
+      `Midnight Arp · ${bar + 1}`,
+      bars(bar),
+      ASSET_SECONDS,
+      buildMidiKeysNotes(),
+    );
+    midiPlaylist.clips.push(clip);
+  }
+
   // A second, empty playlist shows off the playlist system.
   const altPlaylist = createPlaylist('Alt / no drums');
   drums.playlists.push(altPlaylist);
@@ -424,7 +489,44 @@ export function createDemoSession(): DemoBundle {
   keys.output = 'bus-a';
   project.buses[0].gainDb = -1;
 
-  project.tracks = [drums, bass, keys, lead, vocal];
+  // Aux sends and returns: Keys / MIDI Keys → Reverb, Lead → Delay.
+  const setSend = (
+    track: typeof drums,
+    returnId: string,
+    gainDb: number,
+    preFader = false,
+  ) => {
+    const send = track.sends.find((item) => item.returnId === returnId);
+    if (send) {
+      send.gainDb = gainDb;
+      send.preFader = preFader;
+    }
+  };
+  setSend(keys, DEFAULT_RETURN_IDS.reverb, -16);
+  setSend(midiKeys, DEFAULT_RETURN_IDS.reverb, -15);
+  setSend(lead, DEFAULT_RETURN_IDS.reverb, -22);
+  setSend(lead, DEFAULT_RETURN_IDS.delay, -14);
+  setSend(vocal, DEFAULT_RETURN_IDS.reverb, -18);
+  project.returns = project.returns.map((ret) =>
+    ret.effect === 'reverb'
+      ? { ...ret, gainDb: -1 }
+      : {
+          ...ret,
+          gainDb: -3,
+          params: { delayTime: BEAT_SECONDS * 0.75, feedback: 0.36 },
+        },
+  );
+
+  // VCA groups offset members without carrying audio themselves.
+  const rhythmVca = { id: uid('vca'), name: 'Rhythm VCA', gainDb: 0 };
+  const synthVca = { id: uid('vca'), name: 'Synth VCA', gainDb: -0.5 };
+  drums.vcaGroupId = rhythmVca.id;
+  bass.vcaGroupId = rhythmVca.id;
+  keys.vcaGroupId = synthVca.id;
+  midiKeys.vcaGroupId = synthVca.id;
+  project.vcas = [rhythmVca, synthVca];
+
+  project.tracks = [drums, bass, keys, lead, midiKeys, vocal];
   project.markers = [
     { id: uid('mrk'), time: bars(0), name: 'Intro', color: '#5fb7ff' },
     { id: uid('mrk'), time: bars(4), name: 'Verse', color: '#5fd6b4' },

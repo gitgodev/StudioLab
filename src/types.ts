@@ -1,6 +1,8 @@
 export type Tool = 'select' | 'grab' | 'trim' | 'range' | 'split';
 
-export type EditMode = 'slip' | 'grid';
+export type EditMode = 'slip' | 'grid' | 'shuffle' | 'spot';
+
+export type BottomPanel = 'mixer' | 'pianoRoll' | 'comp';
 
 export type SnapDivision = 'bar' | '1/2' | '1/4' | '1/8' | '1/16';
 
@@ -12,20 +14,85 @@ export type SaveStatus = 'saved' | 'saving' | 'dirty' | 'error';
 
 export type Theme = 'dark' | 'light';
 
+export type InstrumentType = 'keys' | 'bass' | 'lead' | 'drums';
+
+export interface InstrumentSettings {
+  type: InstrumentType;
+  gainDb: number;
+  /** Amplitude attack in seconds. */
+  attack: number;
+  /** Amplitude release in seconds. */
+  release: number;
+  /** Low-pass filter cutoff in Hz. */
+  cutoff: number;
+}
+
+export interface MidiNote {
+  id: string;
+  pitch: number;
+  velocity: number;
+  /** Seconds relative to the clip's timeline start. */
+  start: number;
+  /** Length in seconds. */
+  duration: number;
+}
+
 export interface Clip {
   id: string;
-  assetId: string;
+  kind: 'audio' | 'midi';
+  /** Audio clips reference an asset; MIDI clips leave this undefined. */
+  assetId?: string;
   name: string;
   /** Timeline start time in seconds. */
   start: number;
   /** Length on the timeline in seconds. */
   duration: number;
-  /** Offset into the source asset in seconds. */
+  /** Offset into the source asset in seconds (audio clips only). */
   offset: number;
   gainDb: number;
   fadeIn: number;
   fadeOut: number;
+  /** MIDI notes for instrument clips (seconds relative to clip start). */
+  notes?: MidiNote[];
 }
+
+export interface TrackSend {
+  id: string;
+  returnId: string;
+  /** Send level in dB; -60 means off. */
+  gainDb: number;
+  /** Tap point: after inserts/compressor (pre) or after fader/pan (post). */
+  preFader: boolean;
+}
+
+export type ReturnEffect = 'reverb' | 'delay';
+
+export interface ReturnTrack {
+  id: string;
+  name: string;
+  gainDb: number;
+  effect: ReturnEffect;
+  params: {
+    delayTime: number;
+    feedback: number;
+  };
+}
+
+export interface VcaGroup {
+  id: string;
+  name: string;
+  gainDb: number;
+}
+
+export interface SpotTarget {
+  trackId: string;
+  playlistId: string;
+  clipId: string;
+  clipName: string;
+}
+
+export const PIANO_MIN_PITCH = 36;
+export const PIANO_MAX_PITCH = 84;
 
 export interface Playlist {
   id: string;
@@ -52,7 +119,7 @@ export interface AutomationPoint {
 export interface Track {
   id: string;
   name: string;
-  type: 'audio';
+  type: 'audio' | 'instrument';
   color: string;
   gainDb: number;
   pan: number;
@@ -65,6 +132,12 @@ export interface Track {
   playlists: Playlist[];
   activePlaylistId: string;
   automation: AutomationPoint[];
+  /** Instrument settings (only for instrument tracks). */
+  instrument?: InstrumentSettings;
+  /** Post/pre-fader sends to the effect returns (one slot per default return). */
+  sends: TrackSend[];
+  /** Optional VCA group controlling this track's gain. */
+  vcaGroupId: string | null;
 }
 
 export interface Bus {
@@ -112,6 +185,10 @@ export interface Project {
   key: string;
   tracks: Track[];
   buses: Bus[];
+  /** Fixed auxiliary effects fed by track sends. */
+  returns: ReturnTrack[];
+  /** VCA master faders that offset groups of tracks. */
+  vcas: VcaGroup[];
   assets: Asset[];
   markers: Marker[];
   cycle: CycleRegion;

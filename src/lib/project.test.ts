@@ -16,6 +16,7 @@ import type { Clip, Project } from '../types';
 
 const clip = (start: number, duration: number): Clip => ({
   id: Math.random().toString(36),
+  kind: 'audio',
   assetId: 'asset',
   name: 'Clip',
   start,

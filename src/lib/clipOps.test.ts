@@ -5,6 +5,7 @@ import type { Clip } from '../types';
 function clip(overrides: Partial<Clip> = {}): Clip {
   return {
     id: 'clip-1',
+    kind: 'audio',
     assetId: 'asset-1',
     name: 'Loop',
     start: 0,
@@ -97,6 +98,95 @@ describe('clearRange', () => {
     const clips = [clip()];
     clearRange(clips, 5, 5);
     expect(clips).toHaveLength(1);
+  });
+});
+
+describe('MIDI clip operations', () => {
+  const midi = (overrides: Partial<Clip> = {}): Clip => ({
+    id: 'midi-1',
+    kind: 'midi',
+    name: 'Riff',
+    start: 0,
+    duration: 4,
+    offset: 0,
+    gainDb: 0,
+    fadeIn: 0,
+    fadeOut: 0,
+    notes: [
+      { id: 'n1', pitch: 60, velocity: 100, start: 0, duration: 1 },
+      { id: 'n2', pitch: 64, velocity: 90, start: 1, duration: 2 },
+      { id: 'n3', pitch: 67, velocity: 80, start: 3, duration: 0.75 },
+    ],
+    ...overrides,
+  });
+
+  it('splits notes at the cut point, trimming crossing notes on both sides', () => {
+    const clips = [midi()];
+    const rightId = splitClipAt(clips, 'midi-1', 2);
+    expect(rightId).toBeTruthy();
+    expect(clips).toHaveLength(2);
+    const [left, right] = clips;
+    expect(left.notes?.map((n) => [n.pitch, n.start, n.duration])).toEqual([
+      [60, 0, 1],
+      [64, 1, 1],
+    ]);
+    expect(right.start).toBe(2);
+    expect(right.duration).toBe(2);
+    expect(right.notes?.map((n) => [n.pitch, n.start, n.duration])).toEqual([
+      [64, 0, 1],
+      [67, 1, 0.75],
+    ]);
+    // Note ids are regenerated so the two clips never share note ids.
+    expect(right.notes?.map((n) => n.id)).not.toEqual(
+      left.notes?.map((n) => n.id),
+    );
+  });
+
+  it('clears a range in the middle of a MIDI clip by splitting notes around the hole', () => {
+    const clips = [midi()];
+    clearRange(clips, 1.5, 3.25);
+    expect(clips).toHaveLength(2);
+    const [left, right] = clips;
+    expect(left.duration).toBe(1.5);
+    expect(left.notes?.map((n) => [n.pitch, n.start, n.duration])).toEqual([
+      [60, 0, 1],
+      [64, 1, 0.5],
+    ]);
+    expect(right.start).toBe(3.25);
+    expect(right.duration).toBe(0.75);
+    expect(right.notes?.map((n) => [n.pitch, n.start, n.duration])).toEqual([
+      [67, 0, 0.5],
+    ]);
+  });
+
+  it('trims notes when cutting the front or tail of a MIDI clip', () => {
+    const clips = [midi()];
+    clearRange(clips, 0, 1.25);
+    const trimmed = clips[0];
+    expect(trimmed.start).toBe(1.25);
+    expect(trimmed.duration).toBe(2.75);
+    expect(trimmed.notes?.map((n) => [n.pitch, n.start, n.duration])).toEqual([
+      [64, 0, 1.75],
+      [67, 1.75, 0.75],
+    ]);
+
+    const tailClips = [midi()];
+    clearRange(tailClips, 2, 10);
+    expect(tailClips[0].duration).toBe(2);
+    expect(tailClips[0].notes?.map((n) => [n.pitch, n.start, n.duration])).toEqual([
+      [60, 0, 1],
+      [64, 1, 1],
+    ]);
+  });
+
+  it('duplicates MIDI notes with fresh ids', () => {
+    const clips = [midi()];
+    const copy = duplicateClip(clips, 'midi-1', 6);
+    expect(copy?.kind).toBe('midi');
+    expect(copy?.start).toBe(6);
+    expect(copy?.notes).toHaveLength(3);
+    expect(copy?.notes?.[0].id).not.toBe('n1');
+    expect(copy?.notes?.[1].pitch).toBe(64);
   });
 });
 

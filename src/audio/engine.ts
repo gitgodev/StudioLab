@@ -3,6 +3,7 @@ import type {
   CycleRegion,
   MeterLevel,
   Project,
+  ReturnTrack,
   Track,
 } from '../types';
 import {
@@ -14,6 +15,8 @@ import {
   getBeatSeconds,
 } from '../lib/project';
 import { scheduleClipEnvelope } from './envelope';
+import { createReturnEffect, type ReturnEffectChain } from './returns';
+import { scheduleInstrumentNote } from './synth';
 
 interface MasterChain {
   input: GainNode;
@@ -27,8 +30,17 @@ interface BusChain {
   analyser: AnalyserNode;
 }
 
+interface ReturnChain {
+  input: GainNode;
+  effect: ReturnEffectChain;
+  fader: GainNode;
+  analyser: AnalyserNode;
+  nodes: AudioNode[];
+}
+
 interface TrackChain {
   autoGain: GainNode;
+  vcaGain: GainNode;
   eqLow: BiquadFilterNode;
   eqMid: BiquadFilterNode;
   eqHigh: BiquadFilterNode;
@@ -36,6 +48,7 @@ interface TrackChain {
   fader: GainNode;
   panner: StereoPannerNode;
   analyser: AnalyserNode;
+  sends: Map<string, GainNode>;
   nodes: AudioNode[];
 }
 
@@ -51,28 +64,58 @@ function buildStructureKey(project: Project): string {
     timeSigNum: project.timeSigNum,
     timeSigDen: project.timeSigDen,
     buses: project.buses.map((bus) => bus.id),
+    returns: project.returns.map((ret) => [ret.id, ret.effect]),
     tracks: project.tracks.map((track) => ({
       id: track.id,
+      type: track.type,
       output: track.output,
       active: track.activePlaylistId,
-      clips: getActivePlaylist(track).clips.map((clip) => [
-        clip.id,
-        clip.assetId,
-        clip.start,
-        clip.duration,
-        clip.offset,
-        clip.gainDb,
-        clip.fadeIn,
-        clip.fadeOut,
-      ]),
+      instrument: track.instrument
+        ? [
+            track.instrument.type,
+            track.instrument.gainDb,
+            track.instrument.attack,
+            track.instrument.release,
+            track.instrument.cutoff,
+          ]
+        : null,
+      clips: getActivePlaylist(track).clips.map((clip) =>
+        clip.kind === 'midi'
+          ? [
+              clip.id,
+              'midi',
+              clip.start,
+              clip.duration,
+              clip.gainDb,
+              (clip.notes ?? []).map((note) => [
+                note.id,
+                note.pitch,
+                note.velocity,
+                note.start,
+                note.duration,
+              ]),
+            ]
+          : [
+              clip.id,
+              'audio',
+              clip.assetId,
+              clip.start,
+              clip.duration,
+              clip.offset,
+              clip.gainDb,
+              clip.fadeIn,
+              clip.fadeOut,
+            ],
+      ),
       automation: track.automation.map((point) => [point.id, point.time, point.gainDb]),
+      sends: track.sends.map((send) => [send.id, send.returnId, send.preFader]),
     })),
   });
 }
 
 /**
  * The audio engine owns the Web Audio graph, transport clock, scheduling,
- * recording graph state, and live meters. It is framework-agnostic.
+ * optional built-in synth instruments, aux returns, VCA gain offsets, and live meters.
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -81,10 +124,11 @@ export class AudioEngine {
 
   private master: MasterChain | null = null;
   private buses = new Map<string, BusChain>();
+  private returns = new Map<string, ReturnChain>();
   private tracks = new Map<string, TrackChain>();
   private structureKey = '';
 
-  private activeSources = new Set<AudioBufferSourceNode>();
+  private activeSources = new Set<AudioScheduledSourceNode>();
   private clickOscillators = new Set<OscillatorNode>();
   private loopTimer: number | null = null;
   private meterBuffer = new Float32Array(METER_FFT_SIZE);
@@ -156,9 +200,6 @@ export class AudioEngine {
     this.getContext();
     this.rebuildGraph(project);
     this.applyMix(project);
-    if (project.cycle.enabled && project.cycle.end > project.cycle.start) {
-      this.pausedPosition = 0;
-    }
   }
 
   /** Called on every project document update. Mix-only changes stay live; structural changes reschedule. */
@@ -276,7 +317,7 @@ export class AudioEngine {
     for (const track of project.tracks) {
       const chain = this.tracks.get(track.id);
       if (!chain) continue;
-      this.scheduleAutomation(project, track, chain, windowStart, windowEnd, ctxStart);
+      this.scheduleAutomation(track, chain, windowStart, windowEnd, ctxStart);
     }
 
     for (const track of project.tracks) {
@@ -285,7 +326,11 @@ export class AudioEngine {
       const playlist = getActivePlaylist(track);
       if (!playlist) continue;
       for (const clip of playlist.clips) {
-        this.scheduleClip(clip, chain, windowStart, windowEnd, ctxStart);
+        if (clip.kind === 'midi') {
+          this.scheduleMidiClip(clip, track, chain, windowStart, windowEnd, ctxStart);
+        } else {
+          this.scheduleAudioClip(clip, chain, windowStart, windowEnd, ctxStart);
+        }
       }
     }
 
@@ -294,7 +339,23 @@ export class AudioEngine {
     }
   }
 
-  private scheduleClip(
+  private trackSource(source: AudioScheduledSourceNode): void {
+    this.activeSources.add(source);
+    source.addEventListener(
+      'ended',
+      () => {
+        this.activeSources.delete(source);
+        try {
+          source.disconnect();
+        } catch {
+          // Already disconnected.
+        }
+      },
+      { once: true },
+    );
+  }
+
+  private scheduleAudioClip(
     clip: Clip,
     chain: TrackChain,
     windowStart: number,
@@ -302,7 +363,7 @@ export class AudioEngine {
     ctxStart: number,
   ): void {
     const ctx = this.ctx;
-    if (!ctx) return;
+    if (!ctx || !clip.assetId) return;
     const buffer = this.buffers.get(clip.assetId);
     if (!buffer) return;
 
@@ -336,17 +397,7 @@ export class AudioEngine {
       from,
       from + playDuration,
     );
-
-    source.onended = () => {
-      this.activeSources.delete(source);
-      try {
-        source.disconnect();
-        clipGain.disconnect();
-      } catch {
-        // Already disconnected.
-      }
-    };
-    this.activeSources.add(source);
+    this.trackSource(source);
     try {
       source.start(Math.max(when, ctx.currentTime), sourceOffset, playDuration);
     } catch {
@@ -354,8 +405,46 @@ export class AudioEngine {
     }
   }
 
+  private scheduleMidiClip(
+    clip: Clip,
+    track: Track,
+    chain: TrackChain,
+    windowStart: number,
+    windowEnd: number,
+    ctxStart: number,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const instrument = track.instrument;
+    if (!instrument) return;
+    const clipGain = dbToGain(clip.gainDb);
+    const notes = [...(clip.notes ?? [])].sort((a, b) => a.start - b.start);
+
+    for (const note of notes) {
+      const noteStart = clip.start + note.start;
+      // Notes are triggered only if their start falls inside this window; a
+      // playback start in the middle of a sustained note does not retrigger it,
+      // and notes are cut at the window boundary (e.g. the loop end).
+      if (noteStart < windowStart - 0.001) continue;
+      if (noteStart >= windowEnd) continue;
+      const playable = Math.min(note.duration, windowEnd - noteStart);
+      if (playable <= 0.03) continue;
+      const when = ctxStart + (noteStart - windowStart);
+      if (when + playable <= ctx.currentTime - 0.05) continue;
+      const sources = scheduleInstrumentNote(
+        ctx,
+        chain.autoGain,
+        instrument,
+        note,
+        Math.max(when, ctx.currentTime),
+        playable,
+        clipGain,
+      );
+      for (const source of sources) this.trackSource(source);
+    }
+  }
+
   private scheduleAutomation(
-    project: Project,
     track: Track,
     chain: TrackChain,
     windowStart: number,
@@ -378,7 +467,6 @@ export class AudioEngine {
         );
       }
     }
-    void project;
   }
 
   private scheduleMetronome(
@@ -460,8 +548,26 @@ export class AudioEngine {
       this.buses.set(bus.id, { gain: busGain, analyser: busAnalyser });
     }
 
+    for (const ret of project.returns) {
+      const effect = createReturnEffect(ctx, ret.effect, ret.params);
+      const fader = ctx.createGain();
+      const returnAnalyser = ctx.createAnalyser();
+      returnAnalyser.fftSize = METER_FFT_SIZE;
+      effect.output.connect(fader);
+      fader.connect(returnAnalyser);
+      returnAnalyser.connect(input);
+      this.returns.set(ret.id, {
+        input: effect.input,
+        effect,
+        fader,
+        analyser: returnAnalyser,
+        nodes: [...effect.nodes, fader, returnAnalyser],
+      });
+    }
+
     for (const track of project.tracks) {
       const autoGain = ctx.createGain();
+      const vcaGain = ctx.createGain();
       const eqLow = ctx.createBiquadFilter();
       eqLow.type = 'lowshelf';
       eqLow.frequency.value = 140;
@@ -478,7 +584,8 @@ export class AudioEngine {
       const analyser = ctx.createAnalyser();
       analyser.fftSize = METER_FFT_SIZE;
 
-      autoGain.connect(eqLow);
+      autoGain.connect(vcaGain);
+      vcaGain.connect(eqLow);
       eqLow.connect(eqMid);
       eqMid.connect(eqHigh);
       eqHigh.connect(comp);
@@ -492,8 +599,9 @@ export class AudioEngine {
           : input;
       analyser.connect(outputNode);
 
-      this.tracks.set(track.id, {
+      const chain: TrackChain = {
         autoGain,
+        vcaGain,
         eqLow,
         eqMid,
         eqHigh,
@@ -501,8 +609,22 @@ export class AudioEngine {
         fader,
         panner,
         analyser,
-        nodes: [autoGain, eqLow, eqMid, eqHigh, comp, fader, panner, analyser],
-      });
+        sends: new Map(),
+        nodes: [autoGain, vcaGain, eqLow, eqMid, eqHigh, comp, fader, panner, analyser],
+      };
+
+      for (const send of track.sends) {
+        const returnChain = this.returns.get(send.returnId);
+        if (!returnChain) continue;
+        const sendGain = ctx.createGain();
+        if (send.preFader) comp.connect(sendGain);
+        else panner.connect(sendGain);
+        sendGain.connect(returnChain.input);
+        chain.sends.set(send.id, sendGain);
+        chain.nodes.push(sendGain);
+      }
+
+      this.tracks.set(track.id, chain);
     }
   }
 
@@ -517,6 +639,17 @@ export class AudioEngine {
       }
     }
     this.tracks.clear();
+
+    for (const ret of this.returns.values()) {
+      for (const node of ret.nodes) {
+        try {
+          node.disconnect();
+        } catch {
+          // Ignore.
+        }
+      }
+    }
+    this.returns.clear();
 
     for (const bus of this.buses.values()) {
       try {
@@ -551,11 +684,13 @@ export class AudioEngine {
 
     for (const [id, chain] of this.buses) {
       const bus = project.buses.find((b) => b.id === id);
-      chain.gain.gain.setTargetAtTime(
-        bus ? dbToGain(bus.gainDb) : 0,
-        now,
-        smooth,
-      );
+      chain.gain.gain.setTargetAtTime(bus ? dbToGain(bus.gainDb) : 0, now, smooth);
+    }
+
+    for (const [id, chain] of this.returns) {
+      const ret = project.returns.find((item) => item.id === id);
+      chain.fader.gain.setTargetAtTime(ret ? dbToGain(ret.gainDb) : 0, now, smooth);
+      if (ret) chain.effect.update(ret.params);
     }
 
     const anySolo = project.tracks.some((track) => track.soloed);
@@ -563,6 +698,10 @@ export class AudioEngine {
       const chain = this.tracks.get(track.id);
       if (!chain) continue;
       const audible = !track.muted && (!anySolo || track.soloed);
+      const vca = track.vcaGroupId
+        ? project.vcas.find((group) => group.id === track.vcaGroupId)
+        : undefined;
+      chain.vcaGain.gain.setTargetAtTime(vca ? dbToGain(vca.gainDb) : 1, now, smooth);
       chain.fader.gain.setTargetAtTime(
         audible ? dbToGain(track.gainDb) : 0,
         now,
@@ -587,6 +726,13 @@ export class AudioEngine {
         chain.comp.knee.setTargetAtTime(0, now, smooth);
         chain.comp.attack.setTargetAtTime(0.003, now, smooth);
         chain.comp.release.setTargetAtTime(0.05, now, smooth);
+      }
+
+      for (const send of track.sends) {
+        const sendNode = chain.sends.get(send.id);
+        if (!sendNode) continue;
+        const level = dbToGain(send.gainDb) * (audible ? 1 : 0);
+        sendNode.gain.setTargetAtTime(level, now, smooth);
       }
     }
   }
@@ -636,7 +782,6 @@ export class AudioEngine {
 
   private stopAllSources(): void {
     for (const source of this.activeSources) {
-      source.onended = null;
       try {
         source.stop();
         source.disconnect();
@@ -665,7 +810,10 @@ export class AudioEngine {
       analyser = this.master?.analyser ?? null;
     } else {
       analyser =
-        this.tracks.get(id)?.analyser ?? this.buses.get(id)?.analyser ?? null;
+        this.tracks.get(id)?.analyser ??
+        this.buses.get(id)?.analyser ??
+        this.returns.get(id)?.analyser ??
+        null;
     }
     if (!analyser) return { peak: 0, rms: 0 };
     if (this.meterBuffer.length !== analyser.fftSize) {

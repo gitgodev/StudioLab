@@ -27,7 +27,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['3'], label: 'Trim tool' },
       { keys: ['4'], label: 'Range tool' },
       { keys: ['5'], label: 'Split tool' },
-      { keys: ['G'], label: 'Toggle Slip / Grid mode' },
+      { keys: ['G'], label: 'Toggle Slip / Grid (Shuffle & Spot: toolbar)' },
+      { keys: ['Double-click'], label: 'MIDI clip: open in Piano Roll' },
     ],
   },
   {
@@ -35,8 +36,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['S'], label: 'Split clip at playhead' },
       { keys: ['⌘/Ctrl', 'D'], label: 'Duplicate selected clip' },
-      { keys: ['Delete'], label: 'Delete clip or range selection' },
-      { keys: ['Esc'], label: 'Clear selection' },
+      { keys: ['Delete'], label: 'Delete note (Piano Roll) / clip or range' },
+      { keys: ['Esc'], label: 'Close Spot dialog / clear selection' },
       { keys: ['⌘/Ctrl', 'Z'], label: 'Undo' },
       { keys: ['⇧', '⌘/Ctrl', 'Z'], label: 'Redo' },
     ],

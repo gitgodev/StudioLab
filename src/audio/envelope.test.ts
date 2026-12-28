@@ -21,6 +21,7 @@ function fakeParam(): { param: AudioParam; events: Event[] } {
 
 const clip = (overrides: Partial<Clip> = {}): Clip => ({
   id: 'c',
+  kind: 'audio',
   assetId: 'a',
   name: 'Clip',
   start: 0,

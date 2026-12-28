@@ -115,6 +115,24 @@ export function TransportBar() {
           >
             Grid
           </button>
+          <button
+            type="button"
+            className={`seg-button ${editMode === 'shuffle' ? 'active' : ''}`}
+            title="Shuffle mode: clips stay packed end-to-end; moves and trims ripple"
+            aria-pressed={editMode === 'shuffle'}
+            onClick={() => setEditMode('shuffle')}
+          >
+            Shuffle
+          </button>
+          <button
+            type="button"
+            className={`seg-button ${editMode === 'spot' ? 'active' : ''}`}
+            title="Spot mode: click a clip to place it at an exact bar|beat|tick or time"
+            aria-pressed={editMode === 'spot'}
+            onClick={() => setEditMode('spot')}
+          >
+            Spot
+          </button>
         </div>
 
         <label
@@ -290,7 +308,17 @@ export function TransportBar() {
 
       <div className="transport-hint" role="note">
         <span className={`hint-tool-badge tool-${tool}`}>{tool}</span>
-        <span>{TOOL_HINTS[tool]}</span>
+        <span className="hint-mode-badge" title={`${editMode} mode`}>
+          {editMode}
+        </span>
+        <span>
+          {editMode === 'shuffle'
+            ? 'Shuffle: clips ripple end-to-end on move, trim, and delete. '
+            : editMode === 'spot'
+              ? 'Spot: click a clip to enter its exact start position. '
+              : ''}
+          {TOOL_HINTS[tool]}
+        </span>
       </div>
     </section>
   );
