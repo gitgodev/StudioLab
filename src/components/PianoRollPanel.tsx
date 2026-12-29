@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Eraser, Music2, Pencil, Trash2 } from 'lucide-react';
+import { Eraser, Magnet, Music2, Pencil, Trash2 } from 'lucide-react';
 import {
   clamp,
   findClip,
-  getBarSeconds,
-  getBeatSeconds,
-  getGridSeconds,
   INSTRUMENT_INFO,
+  snapTime,
 } from '../lib/project';
+import {
+  getBeatsPerBar,
+  getGridLines,
+  getGridStepAt,
+  getTempoAt,
+  secondsToBeats,
+} from '../lib/tempo';
 import { isBlackKey, pitchName } from '../lib/midi';
 import { useStudioStore } from '../store/useStudioStore';
 import {
@@ -115,6 +120,8 @@ function PianoRollEditor({
   const deleteNote = useStudioStore((state) => state.deleteNote);
   const deleteSelectedNote = useStudioStore((state) => state.deleteSelectedNote);
   const setTrackInstrumentType = useStudioStore((state) => state.setTrackInstrumentType);
+  const quantizeSelectedNotes = useStudioStore((state) => state.quantizeSelectedNotes);
+  const transposeSelectedNotes = useStudioStore((state) => state.transposeSelectedNotes);
   const [eraseMode, setEraseMode] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const keyboardRef = useRef<HTMLDivElement>(null);
@@ -134,15 +141,20 @@ function PianoRollEditor({
 
   if (!project || !instrument) return null;
 
-  const barSec = getBarSeconds(project);
-  const beatSec = getBeatSeconds(project);
-  const gridSec = getGridSeconds(project, snapDivision);
-  const barPx = barSec * PX_PER_SEC;
-  const beatPx = beatSec * PX_PER_SEC;
-  const gridPx = gridSec * PX_PER_SEC;
+  const clipEnd = clip.start + clip.duration;
+  const gridLines = getGridLines(
+    project,
+    clip.start,
+    clipEnd + 0.001,
+    snapDivision,
+    true,
+  );
+  const barLines = gridLines.filter((line) => line.kind === 'bar');
+  const clipBeats =
+    secondsToBeats(project, clipEnd) - secondsToBeats(project, clip.start);
+  const totalBars = Math.max(1, Math.ceil(clipBeats / getBeatsPerBar(project) - 1e-6));
   const gridWidth = Math.max(180, clip.duration * PX_PER_SEC);
   const gridHeight = PITCHES.length * ROW_H;
-  const totalBars = Math.max(1, Math.ceil(clip.duration / barSec));
   const notes = clip.notes ?? [];
   const selectedNote = selectedNoteId
     ? notes.find((note) => note.id === selectedNoteId)
@@ -150,11 +162,17 @@ function PianoRollEditor({
   const snapLocal = (value: number): number => {
     const state = useStudioStore.getState();
     if (state.editMode !== 'grid') return Math.max(0, value);
-    return Math.max(0, Math.round(value / gridSec) * gridSec);
+    const absolute = clip.start + Math.max(0, value);
+    return Math.max(0, snapTime(project, absolute, 'grid', snapDivision) - clip.start);
   };
-  const defaultNoteLength = (): number => {
-    if (editMode === 'grid') return Math.max(0.12, gridSec);
-    return Math.max(0.15, beatSec * 0.5);
+  const defaultNoteLength = (startLocal: number): number => {
+    if (editMode === 'grid') {
+      return Math.max(
+        0.1,
+        getGridStepAt(project, clip.start + startLocal, snapDivision),
+      );
+    }
+    return Math.max(0.15, (60 / getTempoAt(project, clip.start)) * 0.5);
   };
 
   const applyNoteLive = (noteId: string, patch: Partial<MidiNote>) => {
@@ -212,8 +230,15 @@ function PianoRollEditor({
       const dy = moveEvent.clientY - startY;
       if (resizing) {
         let nextDuration = origin.duration + dx;
-        if (current.editMode === 'grid') {
-          nextDuration = Math.max(gridSec, Math.round(nextDuration / gridSec) * gridSec);
+        if (current.editMode === 'grid' && current.project) {
+          const anchor = clip.start + origin.start;
+          const snappedEnd = snapTime(
+            current.project,
+            anchor + nextDuration,
+            'grid',
+            current.snapDivision,
+          );
+          nextDuration = Math.max(MIN_NOTE_DURATION, snappedEnd - anchor);
         }
         nextDuration = clamp(
           nextDuration,
@@ -267,27 +292,14 @@ function PianoRollEditor({
       PIANO_MAX_PITCH,
     );
     const duration = Math.min(
-      Math.max(defaultNoteLength(), gridSec),
+      Math.max(defaultNoteLength(start), MIN_NOTE_DURATION),
       Math.max(MIN_NOTE_DURATION, clip.duration - start),
     );
     state.addMidiNote(target, pitch, start, duration, 100);
   };
 
   const rowsHeight = gridHeight;
-  const visibleGridGradient =
-    gridPx < beatPx - 0.5
-      ? `repeating-linear-gradient(to right, transparent 0, transparent ${Math.max(
-          1,
-          gridPx - 1,
-        )}px, var(--pr-grid-line) ${Math.max(1, gridPx - 1)}px, var(--pr-grid-line) ${gridPx}px),`
-      : '';
-  const gridBackground = `${visibleGridGradient} repeating-linear-gradient(to right, transparent 0, transparent ${Math.max(
-    1,
-    beatPx - 1,
-  )}px, var(--pr-beat-line) ${Math.max(1, beatPx - 1)}px, var(--pr-beat-line) ${beatPx}px), repeating-linear-gradient(to right, transparent 0, transparent ${Math.max(
-    1,
-    barPx - 1,
-  )}px, var(--pr-bar-line) ${Math.max(1, barPx - 1)}px, var(--pr-bar-line) ${barPx}px), repeating-linear-gradient(to bottom, transparent 0, transparent ${
+  const rowLines = `repeating-linear-gradient(to bottom, transparent 0, transparent ${
     ROW_H - 1
   }px, var(--pr-row-line) ${ROW_H - 1}px, var(--pr-row-line) ${ROW_H}px)`;
 
@@ -327,6 +339,20 @@ function PianoRollEditor({
             Erase
           </button>
         </div>
+
+        <button
+          type="button"
+          className="btn btn-secondary btn-xs pr-quantize"
+          title={
+            selectedNote
+              ? `Quantize the selected note start to ${snapDivision} (Q)`
+              : `Quantize all note starts in this clip to ${snapDivision} (Q)`
+          }
+          onClick={quantizeSelectedNotes}
+        >
+          <Magnet size={12} />
+          Quantize
+        </button>
 
         <label className="pr-preset">
           <span>Inst</span>
@@ -443,6 +469,40 @@ function PianoRollEditor({
               />
               <em>{selectedNote.velocity}</em>
             </label>
+            <div className="pr-transpose" role="group" aria-label="Transpose selected note">
+              <button
+                type="button"
+                title="Transpose down an octave (Shift + ↓)"
+                aria-label="Transpose down an octave"
+                onClick={() => transposeSelectedNotes(-12)}
+              >
+                −12
+              </button>
+              <button
+                type="button"
+                title="Transpose down one semitone (↓)"
+                aria-label="Transpose down one semitone"
+                onClick={() => transposeSelectedNotes(-1)}
+              >
+                −1
+              </button>
+              <button
+                type="button"
+                title="Transpose up one semitone (↑)"
+                aria-label="Transpose up one semitone"
+                onClick={() => transposeSelectedNotes(1)}
+              >
+                +1
+              </button>
+              <button
+                type="button"
+                title="Transpose up an octave (Shift + ↑)"
+                aria-label="Transpose up an octave"
+                onClick={() => transposeSelectedNotes(12)}
+              >
+                +12
+              </button>
+            </div>
             <button
               type="button"
               className="icon-button icon-button-xs danger-hover"
@@ -502,7 +562,7 @@ function PianoRollEditor({
             style={{
               width: gridWidth,
               height: rowsHeight,
-              backgroundImage: gridBackground,
+              backgroundImage: rowLines,
             }}
             onPointerDown={handleGridPointerDown}
           >
@@ -517,16 +577,32 @@ function PianoRollEditor({
                 aria-hidden="true"
               />
             ))}
-            {Array.from({ length: totalBars }, (_, bar) => (
-              <span
-                key={`bar-${bar}`}
-                className="pr-bar-label"
-                style={{ left: bar * barPx + 4 }}
-                aria-hidden="true"
-              >
-                {bar + 1}
-              </span>
-            ))}
+            {gridLines.map((line) => {
+              const relLeft = (line.time - clip.start) * PX_PER_SEC;
+              if (relLeft < -0.01) return null;
+              return (
+                <div
+                  key={`grid-${line.kind}-${line.index}`}
+                  className={`pr-vline pr-vline-${line.kind}`}
+                  style={{ left: Math.max(0, relLeft) }}
+                  aria-hidden="true"
+                />
+              );
+            })}
+            {barLines.map((line) => {
+              const relLeft = (line.time - clip.start) * PX_PER_SEC;
+              if (relLeft < -0.01) return null;
+              return (
+                <span
+                  key={`bar-${line.index}`}
+                  className="pr-bar-label"
+                  style={{ left: Math.max(0, relLeft) + 4 }}
+                  aria-hidden="true"
+                >
+                  {line.bar}
+                </span>
+              );
+            })}
             {notes.map((note) => (
               <div
                 key={note.id}

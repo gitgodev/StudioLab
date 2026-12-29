@@ -8,11 +8,10 @@ import { Eraser, Layers, Plus } from 'lucide-react';
 import { drawPeaks } from '../audio/waveform';
 import {
   getActivePlaylist,
-  getBarSeconds,
-  getBeatSeconds,
   getTimelineDuration,
   snapTime,
 } from '../lib/project';
+import { getGridLines } from '../lib/tempo';
 import { useStudioStore } from '../store/useStudioStore';
 import type { Asset, Clip, Playlist, Project, Track } from '../types';
 import { DockHeader } from './DockHeader';
@@ -137,21 +136,22 @@ function CompEditor({ track, project }: { track: Track; project: Project }) {
   const takes = track.playlists.filter((playlist) => playlist.id !== comp.id);
   const timelineDuration = getTimelineDuration(project);
   const timelineWidth = Math.max(320, timelineDuration * pxPerSec);
-  const barSec = getBarSeconds(project);
-  const beatSec = getBeatSeconds(project);
-  const barPx = barSec * pxPerSec;
-  const beatPx = beatSec * pxPerSec;
-  const totalBars = Math.max(1, Math.ceil(timelineDuration / barSec));
+  const gridLines = getGridLines(project, 0, timelineDuration, '1/4', false);
+  const barLines = gridLines.filter((line) => line.kind === 'bar');
   const assetMap = new Map<string, Asset>();
   for (const asset of project.assets) assetMap.set(asset.id, asset);
 
-  const gradient = `repeating-linear-gradient(to right, transparent 0, transparent ${Math.max(
-    1,
-    barPx - 1,
-  )}px, var(--grid-bar) ${Math.max(1, barPx - 1)}px, var(--grid-bar) ${barPx}px), repeating-linear-gradient(to right, transparent 0, transparent ${Math.max(
-    1,
-    beatPx - 1,
-  )}px, var(--grid-beat) ${Math.max(1, beatPx - 1)}px, var(--grid-beat) ${beatPx}px)`;
+  const renderGridLines = () => (
+    <div className="comp-lane-grid" aria-hidden="true">
+      {gridLines.map((line) => (
+        <i
+          key={`${line.kind}-${line.index}`}
+          className={`lg-${line.kind}`}
+          style={{ left: line.time * pxPerSec }}
+        />
+      ))}
+    </div>
+  );
 
   const startRangeDrag = (
     event: ReactPointerEvent<HTMLDivElement>,
@@ -218,9 +218,10 @@ function CompEditor({ track, project }: { track: Track; project: Project }) {
     return (
       <div
         className="comp-lane"
-        style={{ height, width: timelineWidth, backgroundImage: gradient }}
+        style={{ height, width: timelineWidth }}
         onPointerDown={(event) => startRangeDrag(event, playlist, mode)}
       >
+        {renderGridLines()}
         {playlist.clips.map((clip) => (
           <CompClip
             key={clip.id}
@@ -323,15 +324,27 @@ function CompEditor({ track, project }: { track: Track; project: Project }) {
               Playlists
             </div>
             <div className="comp-ruler" style={{ width: timelineWidth }}>
-              {Array.from({ length: totalBars }, (_, bar) => (
+              {barLines.map((line, index) => (
                 <div
-                  key={bar}
+                  key={line.index}
                   className="comp-ruler-tick"
-                  style={{ left: bar * barPx }}
+                  style={{ left: line.time * pxPerSec }}
                 >
-                  {barPx >= 26 ? <span>{bar + 1}</span> : null}
+                  {index === 0 ||
+                  (line.time - barLines[index - 1].time) * pxPerSec >= 26 ? (
+                    <span>{line.bar}</span>
+                  ) : null}
                 </div>
               ))}
+              {gridLines
+                .filter((line) => line.kind === 'beat')
+                .map((line) => (
+                  <div
+                    key={`beat-${line.index}`}
+                    className="comp-ruler-beat"
+                    style={{ left: line.time * pxPerSec }}
+                  />
+                ))}
             </div>
           </div>
 
@@ -369,9 +382,10 @@ function CompEditor({ track, project }: { track: Track; project: Project }) {
               </div>
               <div
                 className="comp-lane comp-lane-placeholder"
-                style={{ width: timelineWidth, backgroundImage: gradient }}
+                style={{ width: timelineWidth }}
               >
-                <span>
+                {renderGridLines()}
+                <span className="comp-placeholder-text">
                   Use <b>New Take</b> to add a playlist and record into it, or duplicate
                   the active playlist in the Inspector.
                 </span>

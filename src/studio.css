@@ -4117,3 +4117,231 @@ body.is-dragging-note * {
 .strip-return .strip-bus-note {
   font-size: 7.5px;
 }
+
+/* ==========================================================================
+   v0.3 — tempo map, MIDI input, quantize/transpose, loop-take grids
+   ========================================================================== */
+
+.lane-grid,
+.comp-lane-grid {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.lane-grid i,
+.comp-lane-grid i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--grid-beat);
+  opacity: 0.8;
+}
+
+.lane-grid i.lg-bar,
+.comp-lane-grid i.lg-bar {
+  background: var(--grid-bar);
+  opacity: 1;
+}
+
+.lane-grid i.lg-sub,
+.comp-lane-grid i.lg-sub {
+  opacity: 0.5;
+}
+
+.comp-placeholder-text {
+  position: relative;
+  z-index: 2;
+}
+
+.comp-ruler-beat {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 6px;
+  background: var(--line-strong);
+  opacity: 0.7;
+}
+
+.tempo-flag {
+  position: absolute;
+  top: 21px;
+  z-index: 4;
+  height: 13px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent-2) 48%, transparent);
+  background: var(--panel-2);
+  color: var(--accent-2);
+  font-family: var(--mono);
+  font-size: 7.5px;
+  font-weight: 700;
+  line-height: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateX(-50%);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+.tempo-flag:hover {
+  background: color-mix(in srgb, var(--accent-2) 18%, var(--panel-2));
+  border-color: var(--accent-2);
+}
+
+.pr-vline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 1px;
+  background: var(--pr-grid-line);
+  pointer-events: none;
+}
+
+.pr-vline-beat {
+  background: var(--pr-beat-line);
+}
+
+.pr-vline-bar {
+  background: var(--pr-bar-line);
+}
+
+.pr-quantize {
+  height: 24px;
+  padding: 0 7px;
+}
+
+.pr-transpose {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pr-transpose button {
+  height: 20px;
+  min-width: 24px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel-3);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pr-transpose button:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+}
+
+.input-mode-group {
+  position: relative;
+  padding-right: 3px;
+}
+
+.typing-octave-chip {
+  display: inline-grid;
+  place-items: center;
+  height: 22px;
+  min-width: 25px;
+  margin-left: 2px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.tempo-map-block {
+  margin: 10px 0 4px;
+  padding: 9px 9px 4px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--well);
+}
+
+.tempo-map-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.tempo-map-head > span {
+  color: var(--text-faint);
+  font-size: 8.5px;
+  font-weight: 760;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tempo-event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.tempo-event-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.tempo-event-jump {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 650;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tempo-event-jump:hover {
+  background: color-mix(in srgb, var(--accent-2) 12%, transparent);
+}
+
+.tempo-event-bpm {
+  height: 26px;
+  flex: none;
+  width: 84px;
+  justify-content: space-between;
+}
+
+.tempo-event-bpm input {
+  width: 38px;
+  text-align: right;
+}
+
+[data-theme='light'] .pr-vline {
+  background: var(--pr-grid-line);
+}
+
+[data-theme='light'] .pr-vline-beat {
+  background: var(--pr-beat-line);
+}
+
+[data-theme='light'] .pr-vline-bar {
+  background: var(--pr-bar-line);
+}

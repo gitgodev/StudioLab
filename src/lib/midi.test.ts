@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatSpotTime, isBlackKey, makeMidiNote, parseSpotTime, pitchName } from './midi';
+import { MUSICAL_TYPING_OFFSETS } from './midiInput';
 import { createEmptyProject } from './project';
 
 const project = { ...createEmptyProject('Time test'), bpm: 120, timeSigNum: 4, timeSigDen: 4 };
@@ -17,6 +18,17 @@ describe('pitch helpers', () => {
   it('identifies black keys', () => {
     expect([60, 62, 64, 65, 67, 69, 71].every((p) => !isBlackKey(p))).toBe(true);
     expect([61, 63, 66, 68, 70].every((p) => isBlackKey(p))).toBe(true);
+  });
+});
+
+describe('Musical Typing layout', () => {
+  it('maps the home row and upper row to a chromatic two-octave keyboard', () => {
+    expect(MUSICAL_TYPING_OFFSETS.KeyA).toBe(0); // C
+    expect(MUSICAL_TYPING_OFFSETS.KeyW).toBe(1); // C#
+    expect(MUSICAL_TYPING_OFFSETS.KeyK).toBe(12); // C, one octave up
+    expect(MUSICAL_TYPING_OFFSETS.Semicolon).toBe(16);
+    expect(MUSICAL_TYPING_OFFSETS.Quote).toBe(17);
+    expect(Object.keys(MUSICAL_TYPING_OFFSETS)).toHaveLength(18);
   });
 });
 

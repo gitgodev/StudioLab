@@ -84,6 +84,19 @@ export interface VcaGroup {
   gainDb: number;
 }
 
+export interface TempoEvent {
+  id: string;
+  /** Timeline position in seconds where this tempo takes effect (must be > 0). */
+  time: number;
+  bpm: number;
+}
+
+export interface MidiDeviceInfo {
+  id: string;
+  name: string;
+  manufacturer: string;
+}
+
 export interface SpotTarget {
   trackId: string;
   playlistId: string;
@@ -189,6 +202,8 @@ export interface Project {
   returns: ReturnTrack[];
   /** VCA master faders that offset groups of tracks. */
   vcas: VcaGroup[];
+  /** Tempo changes after time zero (project.bpm is the tempo at 0). */
+  tempoEvents: TempoEvent[];
   assets: Asset[];
   markers: Marker[];
   cycle: CycleRegion;

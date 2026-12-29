@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Upload } from 'lucide-react';
 import { STUDIO_IMPORT_INPUT_ID } from '../lib/constants';
+import { MUSICAL_TYPING_OFFSETS, midiInput } from '../lib/midiInput';
 import { snapTime } from '../lib/project';
 import { useStudioStore } from '../store/useStudioStore';
 import { Logo, ToastView } from './common';
@@ -28,15 +29,37 @@ export function Studio() {
   const importAudioFiles = useStudioStore((state) => state.importAudioFiles);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
+  const heldTypingNotes = useRef(new Map<string, number>());
   const [dragActive, setDragActive] = useState(false);
 
-  // Global, focus-aware keyboard workflow.
+  // Web MIDI controller input → live notes / MIDI recording.
+  useEffect(() => {
+    midiInput.onNote = (event) => {
+      const state = useStudioStore.getState();
+      if (event.on) state.liveNoteOn(event.pitch, event.velocity);
+      else state.liveNoteOff(event.pitch);
+    };
+    midiInput.onDevices = (devices) => {
+      useStudioStore.setState({ midiInputs: devices });
+    };
+    return () => {
+      midiInput.onNote = null;
+      midiInput.onDevices = null;
+    };
+  }, []);
+
+  // Global, focus-aware keyboard workflow + Musical Typing note input.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const state = useStudioStore.getState();
       if (!state.project) return;
-      const target = event.target as HTMLElement | null;
+      const target =
+        event.target instanceof HTMLElement
+          ? event.target
+          : document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
       const tag = target?.tagName ?? '';
       const input = target as HTMLInputElement | null;
       const nonTypingInputs = new Set([
@@ -82,6 +105,11 @@ export function Studio() {
         state.redo();
         return;
       }
+      if (mod && lower === 'k') {
+        event.preventDefault();
+        if (!event.repeat) state.toggleMusicalTyping();
+        return;
+      }
       if (mod && lower === 'd') {
         event.preventDefault();
         state.duplicateSelectedClip();
@@ -98,6 +126,25 @@ export function Studio() {
         return;
       }
       if (mod) return;
+
+      // Musical Typing: play the selected/armed instrument from the computer keyboard.
+      if (state.musicalTyping && !event.altKey) {
+        if (lower === 'z' || lower === 'x') {
+          event.preventDefault();
+          if (!event.repeat) state.shiftKeyboardOctave(lower === 'x' ? 1 : -1);
+          return;
+        }
+        const offset = MUSICAL_TYPING_OFFSETS[event.code];
+        if (offset !== undefined) {
+          event.preventDefault();
+          if (event.repeat || heldTypingNotes.current.has(event.code)) return;
+          const liveState = useStudioStore.getState();
+          const pitch = 12 * (liveState.keyboardOctave + 1) + offset;
+          heldTypingNotes.current.set(event.code, pitch);
+          liveState.liveNoteOn(pitch, 100);
+          return;
+        }
+      }
 
       if (key === ' ') {
         event.preventDefault();
@@ -122,7 +169,27 @@ export function Studio() {
       }
       if (event.altKey) return;
 
+      if (
+        state.bottomPanel === 'pianoRoll' &&
+        state.selectedNoteId &&
+        (key === 'ArrowUp' || key === 'ArrowDown')
+      ) {
+        event.preventDefault();
+        if (!event.repeat) {
+          const step = (key === 'ArrowUp' ? 1 : -1) * (event.shiftKey ? 12 : 1);
+          state.transposeSelectedNotes(step);
+        }
+        return;
+      }
+
       switch (lower) {
+        case 'q':
+          if (state.bottomPanel === 'pianoRoll') {
+            event.preventDefault();
+            if (!event.repeat) state.quantizeSelectedNotes();
+            break;
+          }
+          break;
         case 'r':
           event.preventDefault();
           if (event.repeat) return;
@@ -197,8 +264,26 @@ export function Studio() {
           break;
       }
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      const pitch = heldTypingNotes.current.get(event.code);
+      if (pitch === undefined) return;
+      heldTypingNotes.current.delete(event.code);
+      useStudioStore.getState().liveNoteOff(pitch);
+    };
+    const onWindowBlur = () => {
+      const notes = [...heldTypingNotes.current.values()];
+      heldTypingNotes.current.clear();
+      const liveState = useStudioStore.getState();
+      for (const pitch of notes) liveState.liveNoteOff(pitch);
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   }, []);
 
   const openImportPicker = () => {

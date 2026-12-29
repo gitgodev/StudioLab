@@ -6,6 +6,7 @@ import {
   getTimelineDuration,
   snapTime,
 } from '../../lib/project';
+import { getGridLines, getTempoEventsSorted } from '../../lib/tempo';
 import { useStudioStore } from '../../store/useStudioStore';
 
 export function Ruler({
@@ -23,13 +24,22 @@ export function Ruler({
 
   if (!project) return null;
 
-  const barSec = getBarSeconds(project);
-  const beatSec = getBeatSeconds(project);
-  const barPx = barSec * pxPerSec;
-  const beatPx = beatSec * pxPerSec;
-  const totalBars = Math.max(1, Math.ceil(timelineDuration / barSec));
-  const stepsPerBar = Math.max(1, Math.round(barSec / beatSec));
-  const bars = Array.from({ length: totalBars + 1 }, (_, index) => index);
+  const barPxAtStart = getBarSeconds(project) * pxPerSec;
+  const beatPxAtStart = getBeatSeconds(project) * pxPerSec;
+  const gridLines = getGridLines(project, 0, timelineDuration, '1/4', false);
+  const barLines = gridLines.filter((line) => line.kind === 'bar');
+  const beatLines = gridLines.filter((line) => line.kind === 'beat');
+
+  // Skip bar labels that would collide at low zoom.
+  const labelBars: typeof barLines = [];
+  let lastLabelX = -Infinity;
+  for (const line of barLines) {
+    const x = line.time * pxPerSec;
+    if (x - lastLabelX >= 30) {
+      labelBars.push(line);
+      lastLabelX = x;
+    }
+  }
 
   const timeFromClientX = (clientX: number): number => {
     const ruler = rulerRef.current;
@@ -126,6 +136,7 @@ export function Ruler({
 
   const cycle = project.cycle;
   const cycleVisible = cycle.end - cycle.start > 0.01;
+  const tempoEvents = getTempoEventsSorted(project);
 
   return (
     <div
@@ -171,33 +182,49 @@ export function Ruler({
         </div>
       ) : null}
 
-      {bars.map((bar) => (
+      {barLines.map((line) => (
         <div
-          key={`bar-${bar}`}
-          className={`ruler-bar-tick ${bar % 4 === 0 ? 'major' : ''}`}
-          style={{ left: bar * barPx }}
-        >
-          {bar < totalBars && barPx >= 30 ? (
-            <span
-              className="ruler-bar-label"
-              style={{ opacity: barPx < 46 && bar % 2 === 1 ? 0 : 1 }}
-            >
-              {bar + 1}
-            </span>
-          ) : null}
-        </div>
+          key={`bar-${line.index}`}
+          className={`ruler-bar-tick ${line.bar % 4 === 1 ? 'major' : ''}`}
+          style={{ left: line.time * pxPerSec }}
+        />
       ))}
-      {beatPx >= 10
-        ? bars.flatMap((bar) =>
-            Array.from({ length: stepsPerBar - 1 }, (_, stepIndex) => (
-              <div
-                key={`beat-${bar}-${stepIndex}`}
-                className="ruler-beat-tick"
-                style={{ left: (bar * stepsPerBar + stepIndex + 1) * beatPx }}
-              />
-            )),
-          )
+      {labelBars.map((line) => (
+        <span
+          key={`label-${line.index}`}
+          className="ruler-bar-label"
+          style={{ left: line.time * pxPerSec + 5, top: 10 }}
+        >
+          {line.bar}
+        </span>
+      ))}
+      {beatPxAtStart >= 10 || barPxAtStart > 90
+        ? beatLines.map((line) => (
+            <div
+              key={`beat-${line.index}`}
+              className="ruler-beat-tick"
+              style={{ left: line.time * pxPerSec }}
+            />
+          ))
         : null}
+
+      {tempoEvents.map((event) => (
+        <button
+          key={event.id}
+          type="button"
+          className="tempo-flag"
+          style={{ left: event.time * pxPerSec }}
+          title={`Tempo ${event.bpm} BPM — ${formatBarsBeats(project, event.time)}`}
+          aria-label={`Jump to tempo change ${event.bpm} BPM`}
+          onPointerDown={(pointerEvent) => pointerEvent.stopPropagation()}
+          onClick={(clickEvent) => {
+            clickEvent.stopPropagation();
+            useStudioStore.getState().setPlayhead(event.time);
+          }}
+        >
+          <span>♩ {Math.round(event.bpm * 10) / 10}</span>
+        </button>
+      ))}
 
       {project.markers.map((marker) => (
         <button

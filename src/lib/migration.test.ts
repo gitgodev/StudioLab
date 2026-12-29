@@ -91,7 +91,8 @@ function legacyProject(): Project {
 describe('migrateProject', () => {
   it('upgrades a v1 project without losing existing audio material', () => {
     const migrated = migrateProject(legacyProject());
-    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.tempoEvents).toEqual([]);
     expect(migrated.title).toBe('Legacy Song');
     expect(migrated.buses).toHaveLength(1);
     expect(migrated.returns.map((ret) => ret.effect)).toEqual(['reverb', 'delay']);

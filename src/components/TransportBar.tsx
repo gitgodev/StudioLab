@@ -4,11 +4,13 @@ import {
   Columns2,
   Crop,
   Hand,
+  Keyboard,
   LocateFixed,
   Maximize2,
   MousePointer2,
   Pause,
   Play,
+  Radio,
   Repeat,
   Scissors,
   SkipBack,
@@ -60,6 +62,12 @@ export function TransportBar() {
   const isPlaying = useStudioStore((state) => state.isPlaying);
   const isRecording = useStudioStore((state) => state.isRecording);
   const metronome = useStudioStore((state) => state.metronome);
+  const musicalTyping = useStudioStore((state) => state.musicalTyping);
+  const keyboardOctave = useStudioStore((state) => state.keyboardOctave);
+  const toggleMusicalTyping = useStudioStore((state) => state.toggleMusicalTyping);
+  const midiEnabled = useStudioStore((state) => state.midiEnabled);
+  const midiInputs = useStudioStore((state) => state.midiInputs);
+  const enableMidiInputs = useStudioStore((state) => state.enableMidiInputs);
   const playhead = useStudioStore((state) => state.playhead);
   const timeDisplay = useStudioStore((state) => state.timeDisplay);
   const setTimeDisplay = useStudioStore((state) => state.setTimeDisplay);
@@ -246,6 +254,43 @@ export function TransportBar() {
       </div>
 
       <div className="tb-group tb-right">
+        <div className="header-button-group input-mode-group" role="group" aria-label="MIDI input">
+          <button
+            type="button"
+            className={`icon-button ${musicalTyping ? 'is-active' : ''}`}
+            title="Musical Typing (⌘/Ctrl + K) — play notes on A W S E D F T G Y H U J K…, Z/X shifts octave"
+            aria-label="Toggle Musical Typing"
+            aria-pressed={musicalTyping}
+            onClick={toggleMusicalTyping}
+          >
+            <Keyboard size={16} />
+          </button>
+          <button
+            type="button"
+            className={`icon-button ${midiEnabled ? 'is-active' : ''}`}
+            title={
+              midiEnabled
+                ? midiInputs.length > 0
+                  ? `MIDI In: ${midiInputs.map((device) => device.name).join(', ')}`
+                  : 'MIDI In enabled — connect a controller'
+                : 'Enable MIDI In (Web MIDI controller)'
+            }
+            aria-label="Enable MIDI Input"
+            aria-pressed={midiEnabled}
+            onClick={() => void enableMidiInputs()}
+          >
+            <Radio size={16} />
+          </button>
+          {musicalTyping ? (
+            <span
+              className="typing-octave-chip"
+              title={`Musical Typing octave C${keyboardOctave} — use Z / X to shift`}
+            >
+              C{keyboardOctave}
+            </span>
+          ) : null}
+        </div>
+
         <div className="tb-master" title="Master output">
           <span className="tb-caption">MASTER</span>
           <Meter id="master" className="meter-toolbar" />

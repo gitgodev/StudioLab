@@ -7,5 +7,7 @@ dist/
 reference/raw/
 reference/*.mhtml
 reference/**/*.mhtml
+reference/*.dmg
+reference/**/*.dmg
 High & Tipsy - Studio.html
 High & Tipsy - Studio_files/

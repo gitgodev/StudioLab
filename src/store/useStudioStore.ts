@@ -3,10 +3,16 @@ import { produce } from 'immer';
 import { audioEngine } from '../audio/engine';
 import { createDemoSession } from '../audio/demo';
 import { renderProjectToWav, sanitizeFilename } from '../audio/render';
-import { computePeaksFromAudioBuffer } from '../audio/wav';
+import { computePeaksFromAudioBuffer, encodePcm16Wav } from '../audio/wav';
 import { compRangeFromPlaylist, repackClips } from '../lib/arrange';
 import { clearRange, duplicateClip, splitClipAt } from '../lib/clipOps';
 import { makeMidiNote } from '../lib/midi';
+import {
+  planLoopRecordSegments,
+  sliceAudioBuffer,
+} from '../lib/loopRecord';
+import { midiInput } from '../lib/midiInput';
+import { getTempoAt } from '../lib/tempo';
 import {
   clamp,
   createEmptyProject,
@@ -46,6 +52,7 @@ import {
   type InstrumentSettings,
   type InstrumentType,
   type Marker,
+  type MidiDeviceInfo,
   type MidiNote,
   type Project,
   type ProjectSummary,
@@ -56,6 +63,7 @@ import {
   type SelectedClip,
   type SnapDivision,
   type SpotTarget,
+  type TempoEvent,
   type Theme,
   type TimeDisplay,
   type Toast,
@@ -77,7 +85,41 @@ let recordStream: MediaStream | null = null;
 let recordStartPosition = 0;
 let recordTrackId: string | null = null;
 let recordPlaylistId: string | null = null;
+let recordLoop: { start: number; end: number } | null = null;
 let recordingCounter = 0;
+
+interface PendingMidiInput {
+  pitch: number;
+  velocity: number;
+  startPos: number;
+  passIndex: number;
+}
+
+interface MidiRecordingState {
+  trackId: string;
+  playlistId: string | null;
+  clipId: string | null;
+  clipStart: number;
+  loop: { start: number; end: number } | null;
+  pending: Map<number, PendingMidiInput>;
+  passIndex: number;
+  lastPos: number;
+  /** Notes collected per loop pass while loop-recording (flushed into take playlists on stop). */
+  passNotes: Map<number, MidiNote[]>;
+}
+
+let midiRec: MidiRecordingState | null = null;
+const liveNoteTargets = new Map<number, string>();
+
+function nextNumberedName(names: string[], prefix: string): string {
+  let highest = 0;
+  const pattern = new RegExp(`^${prefix} (\\d+)$`);
+  for (const name of names) {
+    const match = name.match(pattern);
+    if (match) highest = Math.max(highest, Number(match[1]));
+  }
+  return `${prefix} ${highest + 1}`;
+}
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -162,6 +204,10 @@ export interface StudioState {
   metronome: boolean;
   automationOpen: boolean;
   bottomPanel: BottomPanel | null;
+  musicalTyping: boolean;
+  keyboardOctave: number;
+  midiEnabled: boolean;
+  midiInputs: MidiDeviceInfo[];
   rightOpen: boolean;
   rightTab: RightTab;
   theme: Theme;
@@ -194,6 +240,9 @@ export interface StudioState {
   updateBpm: (bpm: number) => void;
   updateTimeSignature: (num: number, den: number) => void;
   updateKey: (key: string) => void;
+  addTempoEventAtPlayhead: () => void;
+  updateTempoEvent: (id: string, bpm: number) => void;
+  removeTempoEvent: (id: string) => void;
   setMasterGain: (db: number) => void;
   toggleLimiter: () => void;
 
@@ -204,6 +253,11 @@ export interface StudioState {
   returnToStart: () => Promise<void>;
   toggleCycle: () => void;
   toggleMetronome: () => void;
+  toggleMusicalTyping: () => void;
+  shiftKeyboardOctave: (delta: number) => void;
+  enableMidiInputs: () => Promise<void>;
+  liveNoteOn: (pitch: number, velocity?: number) => void;
+  liveNoteOff: (pitch: number) => void;
   setPlayhead: (time: number) => void;
   setTool: (tool: Tool) => void;
   setEditMode: (mode: EditMode) => void;
@@ -284,6 +338,8 @@ export interface StudioState {
   selectNote: (noteId: string | null) => void;
   deleteNote: (target: SelectedClip, noteId: string) => void;
   deleteSelectedNote: () => void;
+  quantizeSelectedNotes: () => void;
+  transposeSelectedNotes: (semitones: number) => void;
 
   // Take comping
   createCompPlaylist: (trackId: string) => void;
@@ -365,6 +421,307 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     }
   };
 
+  // ------------------------------------------------------------ MIDI helpers
+
+  const findMidiTargetTrackId = (): string | null => {
+    const project = get().project;
+    if (!project) return null;
+    const instrumentTracks = project.tracks.filter(
+      (track) => track.type === 'instrument',
+    );
+    if (instrumentTracks.length === 0) return null;
+    const armed = instrumentTracks.find((track) => track.armed);
+    if (armed) return armed.id;
+    const selected = instrumentTracks.find(
+      (track) => track.id === get().selectedTrackId,
+    );
+    return (selected ?? instrumentTracks[0]).id;
+  };
+
+  const addNoteToActiveMidiClip = (rec: MidiRecordingState, note: MidiNote): void => {
+    if (!rec.playlistId || !rec.clipId) return;
+    get().mutate((draft) => {
+      const track = draft.tracks.find((item) => item.id === rec.trackId);
+      const playlist = track?.playlists.find((item) => item.id === rec.playlistId);
+      const clip = playlist?.clips.find((item) => item.id === rec.clipId);
+      if (!clip || clip.kind !== 'midi') return;
+      const barSec = getBarSeconds(draft);
+      const needed = note.start + note.duration;
+      if (needed > clip.duration - 0.001) {
+        clip.duration = Math.ceil(needed / barSec) * barSec;
+      }
+      clip.notes = [...(clip.notes ?? []), note];
+    });
+  };
+
+  const finishPendingMidiInput = (
+    rec: MidiRecordingState,
+    pending: PendingMidiInput,
+    endPos: number,
+  ): MidiNote | null => {
+    if (rec.loop) {
+      const loopLen = rec.loop.end - rec.loop.start;
+      let delta = endPos - pending.startPos;
+      if (delta < -loopLen * 0.5) delta += loopLen;
+      delta = clamp(delta, 0.05, loopLen);
+      const rel = clamp(
+        pending.startPos - rec.loop.start,
+        0,
+        Math.max(0, loopLen - 0.03),
+      );
+      const duration = Math.min(delta, loopLen - rel);
+      if (duration <= 0.02) return null;
+      return makeMidiNote(pending.pitch, rel, duration, pending.velocity);
+    }
+    const project = get().project;
+    if (!project || !rec.playlistId || !rec.clipId) return null;
+    const clip = project.tracks
+      .find((track) => track.id === rec.trackId)
+      ?.playlists.find((playlist) => playlist.id === rec.playlistId)
+      ?.clips.find((item) => item.id === rec.clipId);
+    if (!clip || clip.kind !== 'midi') return null;
+    let rel = pending.startPos - rec.clipStart;
+    if (rel < 0) rel = 0;
+    rel = Math.min(rel, Math.max(0, clip.duration - 0.03));
+    const duration = Math.max(0.05, Math.min(endPos - pending.startPos, 60));
+    return makeMidiNote(pending.pitch, rel, duration, pending.velocity);
+  };
+
+  const emitPendingMidiInput = (
+    rec: MidiRecordingState,
+    pending: PendingMidiInput,
+    endPos: number,
+  ): void => {
+    const note = finishPendingMidiInput(rec, pending, endPos);
+    if (!note) return;
+    if (rec.loop) {
+      const list = rec.passNotes.get(pending.passIndex) ?? [];
+      list.push(note);
+      rec.passNotes.set(pending.passIndex, list);
+    } else {
+      addNoteToActiveMidiClip(rec, note);
+    }
+  };
+
+  const captureMidiNoteOn = (pitch: number, velocity: number): void => {
+    const rec = midiRec;
+    if (!rec || !get().project || !get().isPlaying) return;
+    const passInfo = audioEngine.getCyclePass();
+    if (rec.loop && passInfo) rec.passIndex = passInfo.pass;
+    const pos = passInfo?.position ?? audioEngine.getPosition();
+    rec.lastPos = pos;
+    const previousPending = rec.pending.get(pitch);
+    if (previousPending) {
+      rec.pending.delete(pitch);
+      emitPendingMidiInput(rec, previousPending, pos);
+    }
+    rec.pending.set(pitch, {
+      pitch,
+      velocity,
+      startPos: pos,
+      passIndex: rec.passIndex,
+    });
+  };
+
+  const captureMidiNoteOff = (pitch: number): void => {
+    const rec = midiRec;
+    if (!rec) return;
+    const pending = rec.pending.get(pitch);
+    if (!pending) return;
+    rec.pending.delete(pitch);
+    if (!get().project) return;
+    const pos =
+      audioEngine.playing || get().isPlaying
+        ? audioEngine.getPosition()
+        : rec.lastPos;
+    emitPendingMidiInput(rec, pending, pos);
+  };
+
+  const finishMidiRecording = (): void => {
+    const rec = midiRec;
+    midiRec = null;
+    if (!rec) return;
+    const endPos =
+      audioEngine.playing || get().isPlaying
+        ? audioEngine.getPosition()
+        : rec.lastPos;
+    for (const pending of rec.pending.values()) {
+      emitPendingMidiInput(rec, pending, endPos);
+    }
+    rec.pending.clear();
+    if (!rec.loop) {
+      get().showToast('MIDI take recorded', 'success');
+      return;
+    }
+    const loop = rec.loop;
+    const passes = [...rec.passNotes.entries()]
+      .filter(([, notes]) => notes.length > 0)
+      .sort((a, b) => a[0] - b[0]);
+    if (passes.length === 0) {
+      get().showToast('No MIDI notes recorded.', 'info');
+      return;
+    }
+    const created: string[] = [];
+    get().mutate((draft) => {
+      const track = draft.tracks.find((item) => item.id === rec.trackId);
+      if (!track) return;
+      for (const [, notes] of passes) {
+        const name = nextNumberedName(
+          track.playlists.map((playlist) => playlist.name),
+          'Take',
+        );
+        const playlist = createPlaylist(name);
+        const clip = createMidiClip(
+          name,
+          loop.start,
+          loop.end - loop.start,
+          notes,
+        );
+        playlist.clips.push(clip);
+        track.playlists.push(playlist);
+        created.push(name);
+      }
+    });
+    if (created.length > 0) {
+      set({
+        selectedTrackId: rec.trackId,
+        selectedClip: null,
+        selectedNoteId: null,
+        rangeSelection: null,
+        bottomPanel: 'comp',
+        rightOpen: true,
+        rightTab: 'inspector',
+      });
+      get().showToast(
+        `Recorded ${created.length} MIDI loop take${created.length === 1 ? '' : 's'} — drag from take lanes to comp`,
+        'success',
+      );
+    } else {
+      get().showToast('No MIDI notes recorded.', 'info');
+    }
+  };
+
+  const startMidiRecordingForTrack = async (trackId: string): Promise<void> => {
+    const state = get();
+    const project = state.project;
+    if (!project) return;
+    const cycle = project.cycle;
+    const validCycle = cycle.enabled && cycle.end - cycle.start > 0.05;
+    const wasPlaying = state.isPlaying;
+    let startPos = wasPlaying ? audioEngine.getPosition() : state.playhead;
+    if (validCycle) {
+      if (startPos < cycle.start || startPos >= cycle.end - 0.02) {
+        startPos = cycle.start;
+      }
+    } else if (!wasPlaying) {
+      const end = getArrangementEnd(project);
+      if (startPos >= end - 0.01) startPos = 0;
+    }
+    const track = project.tracks.find((item) => item.id === trackId);
+    const playlist = track ? getActivePlaylist(track) : null;
+    if (!track || !playlist) return;
+
+    let rec: MidiRecordingState;
+    if (validCycle) {
+      rec = {
+        trackId,
+        playlistId: null,
+        clipId: null,
+        clipStart: cycle.start,
+        loop: { start: cycle.start, end: cycle.end },
+        pending: new Map(),
+        passIndex: 0,
+        lastPos: startPos,
+        passNotes: new Map(),
+      };
+      set({
+        selectedTrackId: trackId,
+        selectedClip: null,
+        selectedNoteId: null,
+        rangeSelection: null,
+      });
+    } else {
+      const barSec = getBarSeconds(project);
+      const existing =
+        playlist.clips.find(
+          (clip) =>
+            clip.kind === 'midi' &&
+            startPos >= clip.start - 0.001 &&
+            startPos < clip.start + clip.duration - 0.001,
+        ) ?? null;
+      let clipId: string;
+      let clipStart: number;
+      if (existing) {
+        clipId = existing.id;
+        clipStart = existing.start;
+      } else {
+        clipStart = Math.max(0, Math.floor(startPos / barSec) * barSec);
+        const name = nextNumberedName(
+          playlist.clips.filter((clip) => clip.kind === 'midi').map((clip) => clip.name),
+          'MIDI Take',
+        );
+        const newClip = createMidiClip(name, clipStart, barSec * 4, []);
+        clipId = newClip.id;
+        state.mutate((draft) => {
+          const draftTrack = draft.tracks.find((item) => item.id === trackId);
+          const draftPlaylist = draftTrack?.playlists.find(
+            (item) => item.id === playlist.id,
+          );
+          if (draftPlaylist) {
+            draftPlaylist.clips.push({ ...newClip, notes: [] });
+          }
+        });
+      }
+      rec = {
+        trackId,
+        playlistId: playlist.id,
+        clipId,
+        clipStart,
+        loop: null,
+        pending: new Map(),
+        passIndex: 0,
+        lastPos: startPos,
+        passNotes: new Map(),
+      };
+      set({
+        selectedTrackId: trackId,
+        selectedClip: { trackId, playlistId: playlist.id, clipId },
+        selectedNoteId: null,
+        rangeSelection: null,
+        bottomPanel: 'pianoRoll',
+      });
+    }
+    midiRec = rec;
+    state.mutate((draft) => {
+      draft.tracks.forEach((item) => {
+        item.armed = item.id === trackId;
+      });
+    });
+    if (!get().isPlaying) {
+      try {
+        await audioEngine.play(get().project!, startPos);
+        set({ isPlaying: true, playhead: startPos });
+      } catch (error) {
+        midiRec = null;
+        get().showToast(
+          `MIDI recording could not start: ${getErrorMessage(error)}`,
+          'error',
+        );
+        return;
+      }
+    } else {
+      set({ playhead: audioEngine.getPosition() });
+    }
+    rec.lastPos = startPos;
+    set({ isRecording: true });
+    get().showToast(
+      validCycle
+        ? 'MIDI loop recording — each pass becomes its own take'
+        : 'MIDI recording — play Musical Typing or a MIDI controller',
+      'info',
+    );
+  };
+
   return {
     project: null,
     library: [],
@@ -388,6 +745,10 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     metronome: false,
     automationOpen: false,
     bottomPanel: 'mixer',
+    musicalTyping: false,
+    keyboardOctave: 4,
+    midiEnabled: false,
+    midiInputs: [],
     rightOpen: true,
     rightTab: 'inspector',
     theme: initialTheme(),
@@ -695,6 +1056,40 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       });
     },
 
+    addTempoEventAtPlayhead: () => {
+      const state = get();
+      if (!state.project) return;
+      const time = snapTime(state.project, state.playhead, 'grid', state.snapDivision);
+      if (time <= 0.05) {
+        state.showToast('Move the playhead past the start to add a tempo change.', 'info');
+        return;
+      }
+      if (state.project.tempoEvents.some((event) => Math.abs(event.time - time) < 0.01)) {
+        state.showToast('A tempo change already exists at this position.', 'info');
+        return;
+      }
+      const bpm = Math.round(getTempoAt(state.project, time + 0.001) * 10) / 10;
+      state.mutate((draft) => {
+        draft.tempoEvents.push({ id: uid('tempo'), time, bpm });
+        draft.tempoEvents.sort((a, b) => a.time - b.time);
+      });
+      state.showToast('Tempo change added — edit its BPM below', 'success');
+    },
+
+    updateTempoEvent: (id, bpm) => {
+      const value = Math.round(clamp(Number.isFinite(bpm) ? bpm : 120, 30, 300) * 10) / 10;
+      get().mutate((draft) => {
+        const event = draft.tempoEvents.find((item) => item.id === id);
+        if (event) event.bpm = value;
+      });
+    },
+
+    removeTempoEvent: (id) => {
+      get().mutate((draft) => {
+        draft.tempoEvents = draft.tempoEvents.filter((event) => event.id !== id);
+      });
+    },
+
     setMasterGain: (db) => {
       const value = clamp(db, -60, 6);
       get().updateLive((draft) => {
@@ -783,6 +1178,74 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       const next = !get().metronome;
       set({ metronome: next });
       audioEngine.setMetronome(next);
+    },
+
+    toggleMusicalTyping: () => {
+      const next = !get().musicalTyping;
+      set({ musicalTyping: next });
+      get().showToast(
+        next
+          ? 'Musical Typing on — play A W S E D F T G Y H U J K… · Z / X shift octave'
+          : 'Musical Typing off',
+        'info',
+      );
+    },
+
+    shiftKeyboardOctave: (delta) => {
+      set({ keyboardOctave: clamp(get().keyboardOctave + delta, 0, 8) });
+    },
+
+    enableMidiInputs: async () => {
+      const state = get();
+      if (state.midiEnabled) {
+        const devices = midiInput.currentDevices ?? [];
+        set({ midiInputs: devices });
+        state.showToast(
+          devices.length > 0
+            ? `MIDI In: ${devices.map((device) => device.name).join(', ')}`
+            : 'MIDI access is already enabled — connect a controller.',
+          devices.length > 0 ? 'success' : 'info',
+        );
+        return;
+      }
+      try {
+        const devices = await midiInput.enable();
+        set({ midiEnabled: true, midiInputs: devices });
+        get().showToast(
+          devices.length > 0
+            ? `MIDI In enabled: ${devices.map((device) => device.name).join(', ')}`
+            : 'MIDI In enabled — connect a controller to start playing',
+          'success',
+        );
+      } catch (error) {
+        get().showToast(`MIDI In unavailable: ${getErrorMessage(error)}`, 'error');
+      }
+    },
+
+    liveNoteOn: (pitch, velocity = 100) => {
+      const state = get();
+      if (!state.project) return;
+      let trackId = midiRec?.trackId ?? null;
+      if (!trackId) {
+        trackId = findMidiTargetTrackId();
+      }
+      if (!trackId) {
+        state.showToast('Add an instrument track from + Track to play MIDI notes.', 'info');
+        return;
+      }
+      const started = audioEngine.liveNoteOn(trackId, pitch, velocity);
+      if (!started) return;
+      liveNoteTargets.set(pitch, trackId);
+      if (midiRec) captureMidiNoteOn(pitch, velocity);
+    },
+
+    liveNoteOff: (pitch) => {
+      const trackId = liveNoteTargets.get(pitch);
+      if (trackId) {
+        audioEngine.liveNoteOff(trackId, pitch);
+        liveNoteTargets.delete(pitch);
+      }
+      if (midiRec) captureMidiNoteOff(pitch);
     },
 
     setPlayhead: (time) => {
@@ -1072,13 +1535,6 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     toggleArm: (trackId) => {
       const targetTrack = get().project?.tracks.find((track) => track.id === trackId);
       if (!targetTrack) return;
-      if (targetTrack.type === 'instrument') {
-        get().showToast(
-          'Arm is for audio tracks — enter MIDI notes for instruments in the Piano Roll.',
-          'info',
-        );
-        return;
-      }
       get().mutate((draft) => {
         const target = findDraftTrack(draft, trackId);
         if (!target) return;
@@ -1385,6 +1841,86 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       set({ selectedNoteId: null });
     },
 
+    quantizeSelectedNotes: () => {
+      const state = get();
+      if (!state.project || !state.selectedClip) {
+        state.showToast('Select a MIDI clip to quantize its notes.', 'info');
+        return;
+      }
+      const found = findClip(state.project, state.selectedClip);
+      if (!found || found.clip.kind !== 'midi') {
+        state.showToast('Quantize works on MIDI clips — open one in the Piano Roll.', 'info');
+        return;
+      }
+      const targetNoteId = state.selectedNoteId;
+      let changed = 0;
+      state.mutate((draft) => {
+        const { playlist } = findDraftPlaylist(
+          draft,
+          found.track.id,
+          found.playlist.id,
+        );
+        const clip = playlist?.clips.find((item) => item.id === found.clip.id);
+        if (!clip || clip.kind !== 'midi' || !clip.notes) return;
+        clip.notes = clip.notes.map((note) => {
+          if (targetNoteId && note.id !== targetNoteId) return note;
+          const snappedAbs = snapTime(
+            draft,
+            clip.start + note.start,
+            'grid',
+            state.snapDivision,
+          );
+          const newStart = clamp(
+            snappedAbs - clip.start,
+            0,
+            Math.max(0, clip.duration - 0.03),
+          );
+          const newDuration = clamp(
+            note.duration,
+            0.03,
+            Math.max(0.03, clip.duration - newStart),
+          );
+          if (
+            Math.abs(newStart - note.start) > 1e-4 ||
+            Math.abs(newDuration - note.duration) > 1e-4
+          ) {
+            changed += 1;
+          }
+          return { ...note, start: newStart, duration: newDuration };
+        });
+      });
+      state.showToast(
+        changed > 0
+          ? `Quantized ${changed} note${changed === 1 ? '' : 's'} to ${state.snapDivision}`
+          : 'Notes are already on the grid.',
+        changed > 0 ? 'success' : 'info',
+      );
+    },
+
+    transposeSelectedNotes: (semitones) => {
+      const state = get();
+      if (!state.project || !state.selectedClip) return;
+      const found = findClip(state.project, state.selectedClip);
+      if (!found || found.clip.kind !== 'midi') return;
+      const targetNoteId = state.selectedNoteId;
+      state.mutate((draft) => {
+        const { playlist } = findDraftPlaylist(
+          draft,
+          found.track.id,
+          found.playlist.id,
+        );
+        const clip = playlist?.clips.find((item) => item.id === found.clip.id);
+        if (!clip || clip.kind !== 'midi' || !clip.notes) return;
+        clip.notes = clip.notes.map((note) => {
+          if (targetNoteId && note.id !== targetNoteId) return note;
+          return {
+            ...note,
+            pitch: clamp(note.pitch + semitones, 0, 127),
+          };
+        });
+      });
+    },
+
     // ------------------------------------------------------------ Take comping
 
     createCompPlaylist: (trackId) => {
@@ -1414,7 +1950,9 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       get().mutate((draft) => {
         const track = findDraftTrack(draft, trackId);
         if (!track) return;
-        const playlist = createPlaylist(`Take ${track.playlists.length + 1}`);
+        const playlist = createPlaylist(
+          nextNumberedName(track.playlists.map((item) => item.name), 'Take'),
+        );
         created = playlist.name;
         track.playlists.push(playlist);
         track.activePlaylistId = playlist.id;
@@ -1840,6 +2378,21 @@ export const useStudioStore = create<StudioState>()((set, get) => {
     startRecording: async () => {
       const state = get();
       if (!state.project || state.isRecording) return;
+      const candidateTrack =
+        state.project.tracks.find(
+          (track) => track.armed && track.type === 'instrument',
+        ) ??
+        state.project.tracks.find(
+          (track) => track.id === state.selectedTrackId && track.type === 'instrument',
+        ) ??
+        state.project.tracks.find((track) => track.armed) ??
+        state.project.tracks.find((track) => track.id === state.selectedTrackId) ??
+        state.project.tracks[0] ??
+        null;
+      if (candidateTrack?.type === 'instrument') {
+        await startMidiRecordingForTrack(candidateTrack.id);
+        return;
+      }
       if (
         typeof navigator === 'undefined' ||
         !navigator.mediaDevices?.getUserMedia ||
@@ -1937,13 +2490,17 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       mediaRecorder = recorder;
       recordStream = stream;
 
+      const cycleValid =
+        project.cycle.enabled && project.cycle.end - project.cycle.start > 0.05;
       if (!get().isPlaying) {
         const end = getArrangementEnd(project);
         let start = get().playhead;
-        if (project.cycle.enabled && project.cycle.end - project.cycle.start > 0.05) {
+        if (cycleValid) {
           if (start >= project.cycle.end - 0.02) start = project.cycle.start;
-        } else if (start >= end - 0.01) {
-          start = 0;
+          recordLoop = { start: project.cycle.start, end: project.cycle.end };
+        } else {
+          if (start >= end - 0.01) start = 0;
+          recordLoop = null;
         }
         recordStartPosition = start;
         try {
@@ -1954,20 +2511,35 @@ export const useStudioStore = create<StudioState>()((set, get) => {
           stream.getTracks().forEach((item) => item.stop());
           mediaRecorder = null;
           recordStream = null;
+          recordLoop = null;
           get().showToast(`Could not start recording: ${getErrorMessage(error)}`, 'error');
           return;
         }
       } else {
         recordStartPosition = audioEngine.getPosition();
+        recordLoop = cycleValid
+          ? { start: project.cycle.start, end: project.cycle.end }
+          : null;
       }
 
       set({ isRecording: true });
-      get().showToast('Recording started', 'info');
+      get().showToast(
+        recordLoop
+          ? 'Loop recording started — each pass becomes a take'
+          : 'Recording started',
+        'info',
+      );
     },
 
     stopRecording: async () => {
+      if (midiRec) {
+        finishMidiRecording();
+        set({ isRecording: false });
+        return;
+      }
       const recorder = mediaRecorder;
       if (!recorder) {
+        recordLoop = null;
         set({ isRecording: false });
         return;
       }
@@ -1975,6 +2547,8 @@ export const useStudioStore = create<StudioState>()((set, get) => {
       const trackId = recordTrackId;
       const playlistId = recordPlaylistId;
       const startPos = recordStartPosition;
+      const loop = recordLoop;
+      recordLoop = null;
       mediaRecorder = null;
       recordStream = null;
       recordTrackId = null;
@@ -2009,6 +2583,98 @@ export const useStudioStore = create<StudioState>()((set, get) => {
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         const ctx = audioEngine.getContext();
         const audioBuffer = await ctx.decodeAudioData(await blob.arrayBuffer());
+
+        if (loop) {
+          const segments = planLoopRecordSegments(audioBuffer.duration, startPos, loop);
+          if (segments.length === 0) {
+            get().showToast('Recording was too short for a loop take.', 'info');
+            return;
+          }
+          const prepared: Array<{
+            asset: Asset;
+            segment: (typeof segments)[number];
+          }> = [];
+          for (const segment of segments) {
+            const sliced = sliceAudioBuffer(
+              ctx,
+              audioBuffer,
+              segment.bufferStart,
+              segment.bufferEnd,
+            );
+            recordingCounter += 1;
+            const assetId = uid('asset');
+            const channels: Float32Array[] = [];
+            for (let channel = 0; channel < sliced.numberOfChannels; channel += 1) {
+              channels.push(sliced.getChannelData(channel));
+            }
+            const wavBlob = encodePcm16Wav(channels, sliced.sampleRate);
+            const asset: Asset = {
+              id: assetId,
+              name: `Loop Take ${recordingCounter}`,
+              mimeType: 'audio/wav',
+              duration: sliced.duration,
+              sampleRate: sliced.sampleRate,
+              channels: sliced.numberOfChannels,
+              peaks: computePeaksFromAudioBuffer(sliced),
+            };
+            audioEngine.registerBuffer(assetId, sliced);
+            await putBlob(assetId, wavBlob);
+            prepared.push({ asset, segment });
+          }
+          if (!get().project) return;
+          let createdCount = 0;
+          let targetTrackId: string | null = trackId ?? null;
+          get().mutate((draft) => {
+            let track =
+              draft.tracks.find((item) => item.id === trackId) ??
+              draft.tracks.find((item) => item.type === 'audio') ??
+              draft.tracks[0];
+            if (!track) {
+              track = createTrack(draft.tracks.length + 1);
+              draft.tracks.push(track);
+            }
+            targetTrackId = track.id;
+            for (const item of prepared) {
+              draft.assets.push(item.asset);
+              const name = nextNumberedName(
+                track.playlists.map((playlist) => playlist.name),
+                'Take',
+              );
+              const playlist = createPlaylist(name);
+              playlist.clips.push({
+                id: uid('clip'),
+                kind: 'audio',
+                assetId: item.asset.id,
+                name,
+                start: Math.max(0, item.segment.timelineStart),
+                duration: item.asset.duration,
+                offset: 0,
+                gainDb: 0,
+                fadeIn: 0,
+                fadeOut: 0,
+              });
+              track.playlists.push(playlist);
+              createdCount += 1;
+            }
+          });
+          if (createdCount > 0 && targetTrackId) {
+            set({
+              selectedTrackId: targetTrackId,
+              selectedClip: null,
+              selectedNoteId: null,
+              rangeSelection: null,
+              bottomPanel: 'comp',
+              rightOpen: true,
+              rightTab: 'inspector',
+            });
+            get().showToast(
+              `Recorded ${createdCount} loop take${createdCount === 1 ? '' : 's'} — drag from take lanes to comp`,
+              'success',
+            );
+          }
+          return;
+        }
+
         recordingCounter += 1;
         const assetId = uid('asset');
         const asset: Asset = {

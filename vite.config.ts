@@ -1,14 +1,14 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-export default defineConfig({
+// Relative base ('./') lets the production build run from any GitHub Pages
+// project path (e.g. https://<user>.github.io/StudioLab/) without rewriting
+// asset URLs. Hash-based routing means no server-side SPA fallback is needed.
+export default defineConfig(({ command }) => ({
+  base: command === 'build' ? './' : '/',
   plugins: [react()],
   server: {
     host: '127.0.0.1',
     port: 5173,
   },
-  preview: {
-    // Allow tunnel hostnames (e.g. *.trycloudflare.com) to reach the preview server.
-    allowedHosts: true,
-  },
-});
+}));

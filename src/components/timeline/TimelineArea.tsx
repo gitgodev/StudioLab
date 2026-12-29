@@ -4,11 +4,11 @@ import { STUDIO_IMPORT_INPUT_ID } from '../../lib/constants';
 import {
   formatTime,
   getActivePlaylist,
-  getBarSeconds,
   getBeatSeconds,
   getTimelineDuration,
   snapTime,
 } from '../../lib/project';
+import { getGridLines, type GridLine } from '../../lib/tempo';
 import { useStudioStore } from '../../store/useStudioStore';
 import type { Asset, Clip, Playlist, Track } from '../../types';
 import { AutomationLane } from './AutomationLane';
@@ -23,17 +23,17 @@ function TrackLane({
   assets,
   pxPerSec,
   width,
-  gridImages,
   showEmptyHint,
   selected,
   selectedClip,
+  gridLines,
 }: {
   track: Track;
   playlist: Playlist;
   assets: Map<string, Asset>;
   pxPerSec: number;
   width: number;
-  gridImages: string;
+  gridLines: GridLine[];
   showEmptyHint: boolean;
   selected: boolean;
   selectedClip: { clipId: string; trackId: string } | null;
@@ -145,10 +145,18 @@ function TrackLane({
       style={{
         width,
         height: TRACK_H,
-        backgroundImage: gridImages,
       }}
       onPointerDown={handlePointerDown}
     >
+      <div className="lane-grid" aria-hidden="true">
+        {gridLines.map((line) => (
+          <i
+            key={`${line.kind}-${line.index}`}
+            className={`lg-${line.kind}`}
+            style={{ left: line.time * pxPerSec }}
+          />
+        ))}
+      </div>
       {playlist.clips.map((clip: Clip) => (
         <ClipView
           key={clip.id}
@@ -234,6 +242,7 @@ export function TimelineArea() {
   const selectedClip = useStudioStore((state) => state.selectedClip);
   const automationOpen = useStudioStore((state) => state.automationOpen);
   const tool = useStudioStore((state) => state.tool);
+  const snapDivision = useStudioStore((state) => state.snapDivision);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -254,21 +263,14 @@ export function TimelineArea() {
 
   const timelineDuration = getTimelineDuration(project);
   const timelineWidth = Math.max(360, timelineDuration * pxPerSec);
-  const barPx = getBarSeconds(project) * pxPerSec;
   const beatPx = getBeatSeconds(project) * pxPerSec;
-
-  const barGradient = `repeating-linear-gradient(to right, transparent 0, transparent ${Math.max(
-    1,
-    barPx - 1,
-  )}px, var(--grid-bar) ${Math.max(1, barPx - 1)}px, var(--grid-bar) ${barPx}px)`;
-  const beatGradient =
-    beatPx >= 10
-      ? `repeating-linear-gradient(to right, transparent 0, transparent ${Math.max(
-          1,
-          beatPx - 1,
-        )}px, var(--grid-beat) ${Math.max(1, beatPx - 1)}px, var(--grid-beat) ${beatPx}px)`
-      : '';
-  const gridImages = beatGradient ? `${barGradient}, ${beatGradient}` : barGradient;
+  const gridLines = getGridLines(
+    project,
+    0,
+    timelineDuration,
+    snapDivision,
+    beatPx >= 24,
+  );
 
   const assetMap = new Map<string, Asset>();
   for (const asset of project.assets) assetMap.set(asset.id, asset);
@@ -331,7 +333,7 @@ export function TimelineArea() {
                       assets={assetMap}
                       pxPerSec={pxPerSec}
                       width={timelineWidth}
-                      gridImages={gridImages}
+                      gridLines={gridLines}
                       showEmptyHint={!anyClips && index === 0}
                       selected={selectedTrackId === track.id}
                       selectedClip={selectedClip}

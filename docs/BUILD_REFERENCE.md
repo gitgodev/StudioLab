@@ -578,35 +578,45 @@ Offer an in-app “Audio diagnostics” panel showing sample rate, output latenc
 - **Demo updated:** six tracks / fifteen clips — adds a *Midnight Keys* instrument track with two 4-bar MIDI clips, two VCA groups (*Rhythm VCA*, *Synth VCA*), two FX returns with live sends, and two extra MIDI/pink color cues.
 - **Tests:** 48 unit tests across seven files: WAV encoding, waveform peaks, clip envelopes, audio and MIDI clip operations, shuffle/comp helpers, Spot parsing, MIDI helpers, schema migration, musical time helpers, summary, and automation interpolation. Browser-verified: MIDI add/drag/resize/delete + playback levels, drum-kit synth output, comping into a new comp, Spot placement, Shuffle reorder + trim ripple, send/return/VCA live gain updates, WAV bounce including MIDI/returns/VCA, incremental autosave/reload.
 
-### Known limitations in 0.2.0
+### Built in 0.3.0
 
-- MIDI notes are stored in seconds relative to clip start (same model as audio clips); tempo/meter changes do not relocate existing clips/notes, and there is no tempo map or time-stretch yet.
-- No MIDI controller/keyboard input recording, quantize/transpose commands, or MIDI step/loop recording yet.
-- Take comping is manual range copying from playlist lanes; automatic loop-record pass splitting into new takes is not automatic yet.
-- Shuffle implements contiguous reorder/ripple/close-gap semantics but not the full Pro Tools family of Shuffle behaviors; Spot placement works via the click dialog (not for trims/drops).
-- Sends are limited to the two built-in returns; no user-added returns/plugins, send automation, or sends on returns. Reverb character/length is fixed.
-- VCA groups are a single flat offset; no nested VCAs, VCA trim automation, or VCA on returns/buses.
-- Structural edits while playing still rebuild/reschedule from the current position rather than crossfading seamlessly; recording uses MediaRecorder + decode, not sample-accurate AudioWorklet capture with latency compensation.
-- Still absent: audio scrubbing, batch/crossfades, folder tracks, stems/MP3 bounce, project archive import/export, OPFS blobs, cloud sync, collaboration, accounts, sharing/community, mobile-first layout.
-- Audio blobs remain in IndexedDB; large sessions hit memory/quota limits sooner than with OPFS.
-- Desktop Chromium remains the primary tested target; Safari/Firefox need device testing.
+- **Musical Typing + Web MIDI input:** `⌘/Ctrl + K` or the transport keyboard button maps `A W S E D F T G Y H U J K O L P ; '` to two chromatic octaves (`Z`/`X` shift octave). The MIDI In button requests Web MIDI access and listens to all connected inputs with hot-plug refresh. Live notes play through the real track chain using new held-note synth voices with release envelopes. Instrument tracks can be armed (`R`) for MIDI recording; armed/selected logic prefers armed instruments, then the selected instrument, then audio tracks.
+- **MIDI recording:** Record on an instrument track writes notes into an existing MIDI clip under the playhead or creates `MIDI Take N` on the active playlist at the bar containing the playhead; held notes finalize on stop; clip length extends to cover recorded material in bar increments. With Cycle on, each loop pass becomes its own `Take N` MIDI playlist when recording stops; active comp stays untouched and the Take Comp panel opens.
+- **Tempo map:** Inspector → Session → Tempo map adds tempo changes at the playhead (snapped), with editable BPM, jump, and delete; ruler shows `♩ BPM` flags. New `lib/tempo.ts` integrates piecewise tempo segments for seconds ↔ quarter-note beat conversion, bar/beat grid lines, snapping, metronome beat/accent events, quantize, and loop-take clips. Ruler, track lanes, Take Comp lanes, and Piano Roll all render tempo-aware grid lines instead of uniform CSS gradients. Existing clips/notes stay anchored to timeline seconds (no time-stretch/tick relocation yet).
+- **Quantize + transpose:** `Q` / toolbar / Inspector Quantize snaps the selected note (or all notes in the clip if none selected) to the current Grid value using tempo-aware absolute snapping, clamping starts/durations into the clip. Transpose selected note(s) by `−12/−1/+1/+12` buttons or `↑`/`↓` (±1) and `Shift + ↑/↓` (±12), clamped to MIDI 0–127; undoable.
+- **Automatic loop-record take splitting:** Cycle + Record on an audio track now decodes the continuous loop recording, plans passes with `lib/loopRecord.ts` (first partial/pre-roll pass, then full loops, partial final pass), slices each pass into a WAV take asset and creates `Take N` playlists, preserving the active comp and opening Take Comp. MIDI loop passes use `AudioEngine.getCyclePass()` for exact pass indexing + wrap-aware note durations and flush into take playlists on stop.
+- **Schema v3:** adds `project.tempoEvents`; 0.1/0.2 sessions migrate automatically on open.
+- **GitHub Pages:** Vite production base is relative (`./`), hash routing needs no server rewrite, and `scripts/deploy-pages.sh` builds `dist/` and publishes it to the `gh-pages` branch (adds `.nojekyll`). Pages source should be set to **Deploy from a branch → gh-pages / (root)**. A ready-to-use Actions workflow is saved at `docs/github-pages-workflow.yml` for repos/tokens allowed to push `.github/workflows`. Target URL: <https://gitgodev.github.io/StudioLab/>.
+- **Tests:** 64 unit tests across nine files, adding tempo integration/grid/snap/metronome events, loop-pass planning + buffer slicing, Musical Typing layout, and updated schema migration. Browser-verified: live Musical Typing synth output, MIDI recording into a new clip (notes + timing), MIDI loop recording creating three per-pass take playlists, quantize snapping under a tempo change, transpose +1/+12/−1, tempo-aware ruler/lanes/inspector, fake-MediaRecorder audio loop splitting into three WAV takes, production subpath build under `/StudioLab/`.
+
+### Known limitations in 0.3.0
+
+- Tempo map is **seconds-anchored**: it changes musical grid/metronome/quantize and new loop takes, but existing clips/notes do not relocate or time-stretch. No tick-based elastic timeline, tempo curve point editing, or meter map yet.
+- Web MIDI is Chromium-first and note-on/off only (no sustain, pitch bend, aftertouch, clock, program change). Musical Typing uses physical US key codes, two octaves, and browser key-rollover limits. MIDI loop takes are materialized only when recording stops; no live take lanes during passes, step recording, quantize-on-input, or overdub/replace mode.
+- Audio loop splitting assumes MediaRecorder buffer timing (no sample-accurate capture); compressed browser chunks are decoded and re-sliced to WAV assets; silence-only passes can still create a take.
+- Comping remains manual range copying (no comp proposals, crossfades, or take solo/mute). Shuffle/Spot remain basic versions; sends limited to the two built-in returns; VCA groups are a single flat offset.
+- No mobile/touch-first studio layout yet: landing/dashboard reflow on phones and studio has narrow-window breakpoints, but fixed 252 px track headers, tiny touch targets, no pinch/pan gestures, and no touch-action strategy make real phone editing impractical. Tablets/desktops in landscape are recommended.
+- Still absent: audio scrubbing, batch/crossfades, folder tracks, stems/MP3 bounce, project archive import/export, OPFS blobs, cloud sync, collaboration, accounts, sharing/community.
+- Audio blobs remain in IndexedDB; large sessions hit memory/quota limits sooner than with OPFS. Desktop Chromium is the primary tested target; Safari/Firefox/mobile need device testing.
 
 ### Next steps
 
-1. Validate microphone/recording and Web Audio/MediaRecorder behavior on Safari and Firefox with real devices.
-2. MIDI controller input, loop/step recording, tempo map, quantize/transpose tools.
-3. Automatic loop-record take splitting + better comping ergonomics (crossfades, quick selects, take naming).
-4. More returns/effects, send automation, gain-reduction meters, clip indicators; VCA trim/nested groups and folder tracks.
-5. Project archive import/export (JSON + audio assets zip) and OPFS blob storage.
-6. Sample-accurate capture, seamless live structural edits, and export stems/MP3.
-7. Cloud sync, sharing pages, and collaboration in later phases.
+1. Mobile/tablet studio mode: touch tool palette, pinch/pan timeline, larger handles, collapsible track headers, bottom-sheet Piano Roll/Comp, Safari/iOS audio + Web MIDI validation.
+2. Tick-based musical timing + tempo/meter map relocation, elastic audio/time-stretch, tempo curve editing.
+3. Recording depth: sample-accurate AudioWorklet capture + latency compensation, live loop-take lanes during recording, MIDI overdub/replace, sustain/pitch bend, step input, quantize-on-input.
+4. Comping ergonomics (crossfades, quick selects, take solo/mute) and remaining Pro Tools depth (more returns/effects, send automation, gain-reduction metering, VCA trim/nested groups, folder tracks, advanced Shuffle/Spot).
+5. Project archive import/export + OPFS blob storage, stems/MP3 bounce.
+6. Account sync, sharing pages, and live collaboration.
 
 ---
 
-## Appendix A — Actual repository layout (0.2.0)
+## Appendix A — Actual repository layout (0.3.0)
 
 ```text
 StudioLab/
+├── scripts/deploy-pages.sh    # build + publish dist/ to gh-pages branch
+├── docs/github-pages-workflow.yml # optional Actions workflow (needs workflow-scope token)
+├── public/favicon.svg
 ├── docs/
 │   ├── BUILD_REFERENCE.md
 │   ├── STUDIO_REFERENCE_ANALYSIS.md
@@ -622,7 +632,7 @@ StudioLab/
 │   ├── studio.css             # studio workspace, timeline, sidebar, mixer, v0.2 panels
 │   ├── audio/
 │   │   ├── engine.ts          # realtime graph, MIDI + audio scheduling, sends/returns, VCA, meters
-│   │   ├── synth.ts           # built-in keys/bass/lead/drum synth voices
+│   │   ├── synth.ts           # built-in keys/bass/lead/drum synth voices + held live voices
 │   │   ├── returns.ts         # convolution reverb + feedback delay chains
 │   │   ├── envelope.ts        # clip gain/fade envelope scheduling + tests
 │   │   ├── waveform.ts        # shared waveform canvas renderer
@@ -653,6 +663,9 @@ StudioLab/
 │   │   ├── clipOps.ts         # audio + MIDI split/range/duplicate operations
 │   │   ├── arrange.ts         # shuffle repack/move, comp range copying
 │   │   ├── midi.ts            # pitch helpers, Spot time parsing/formatting
+│   │   ├── midiInput.ts       # Web MIDI manager + Musical Typing key layout
+│   │   ├── tempo.ts           # tempo segments, grid lines, snap, metronome events
+│   │   ├── loopRecord.ts      # loop-pass planning + audio buffer slicing
 │   │   ├── shortcuts.ts
 │   │   └── *.test.ts
 │   ├── store/useStudioStore.ts

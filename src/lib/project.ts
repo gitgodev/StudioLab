@@ -16,10 +16,16 @@ import {
   type SelectedClip,
   type SnapDivision,
   type Track,
+  type TempoEvent,
   type TrackEffects,
   type TrackSend,
   type VcaGroup,
 } from '../types';
+import {
+  formatMusicalPosition,
+  snapToGrid,
+  type TempoProject,
+} from './tempo';
 
 export function uid(prefix = 'id'): string {
   const random =
@@ -97,27 +103,17 @@ export const SNAP_LABELS: Record<SnapDivision, string> = {
 };
 
 export function snapTime(
-  project: Pick<Project, 'bpm' | 'timeSigNum' | 'timeSigDen'>,
+  project: TempoProject,
   time: number,
   editMode: EditMode,
   division: SnapDivision,
 ): number {
   if (editMode !== 'grid') return Math.max(0, time);
-  const grid = getGridSeconds(project, division);
-  return Math.max(0, Math.round(time / grid) * grid);
+  return snapToGrid(project, time, division);
 }
 
-export function formatBarsBeats(
-  project: Pick<Project, 'bpm' | 'timeSigNum' | 'timeSigDen'>,
-  time: number,
-): string {
-  const safe = Math.max(0, time);
-  const barSec = getBarSeconds(project);
-  const beatSec = getBeatSeconds(project);
-  const bar = Math.floor(safe / barSec) + 1;
-  const inBar = safe % barSec;
-  const beat = Math.floor(inBar / beatSec) + 1;
-  const tick = Math.floor(((inBar % beatSec) / beatSec) * 960);
+export function formatBarsBeats(project: TempoProject, time: number): string {
+  const { bar, beat, tick } = formatMusicalPosition(project, time);
   return `${String(bar).padStart(3, '0')}|${beat}|${String(tick).padStart(3, '0')}`;
 }
 
@@ -375,7 +371,7 @@ export function createEmptyProject(title = 'Untitled Session'): Project {
   const firstTrack = createTrack(1, 'Audio 1');
   return {
     id: uid('prj'),
-    schemaVersion: 2,
+    schemaVersion: 3,
     title,
     bpm: 92,
     timeSigNum: 4,
@@ -385,6 +381,7 @@ export function createEmptyProject(title = 'Untitled Session'): Project {
     buses: createDefaultBuses(),
     returns: createDefaultReturns(),
     vcas: [],
+    tempoEvents: [],
     assets: [],
     markers: [],
     cycle: { enabled: false, start: 0, end: 0 },
@@ -419,7 +416,7 @@ function normalizeClip(clip: Clip): Clip {
 /** Brings sessions created by earlier schema versions up to the current shape. */
 export function migrateProject(input: Project): Project {
   const project = { ...input } as Project;
-  project.schemaVersion = 2;
+  project.schemaVersion = 3;
   project.returns =
     Array.isArray(project.returns) && project.returns.length > 0
       ? project.returns.map((ret) => ({
@@ -431,6 +428,19 @@ export function migrateProject(input: Project): Project {
         }))
       : createDefaultReturns();
   project.vcas = Array.isArray(project.vcas) ? project.vcas : [];
+  project.tempoEvents = Array.isArray(project.tempoEvents)
+    ? project.tempoEvents
+        .filter(
+          (event: TempoEvent) =>
+            event.time > 0.0001 && Number.isFinite(event.bpm) && event.bpm > 0,
+        )
+        .map((event: TempoEvent) => ({
+          id: event.id || uid('tempo'),
+          time: event.time,
+          bpm: clamp(event.bpm, 30, 300),
+        }))
+        .sort((a: TempoEvent, b: TempoEvent) => a.time - b.time)
+    : [];
   project.buses =
     Array.isArray(project.buses) && project.buses.length > 0
       ? project.buses

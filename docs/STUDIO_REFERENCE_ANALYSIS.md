@@ -169,3 +169,14 @@ Implemented from the Pro Tools depth matrix:
 - **Model:** schema v2 with automatic migration of 0.1.x sessions; MIDI clips can be split, trimmed, range-cut, duplicated, and comped.
 
 Still deferred from the matrix: Shuffle/Spot trim variants, true loop-record take auto-splitting, comp crossfades, MIDI controller input, tempo map, quantization/transposition commands, user-added returns/plugins, send automation, VCA trim/nested groups, folder tracks, scrubber/pencil/glue tools, advanced metering, project archive import/export, cloud sync, and collaboration.
+
+## 8. Implementation update — 0.3.0
+
+- **MIDI input + recording:** Musical Typing (`⌘/Ctrl + K`, two octaves, Z/X octave shift), Web MIDI note on/off input, held live synth voices with release envelopes, armed/selected instrument recording, and loop-pass MIDI take playlists.
+- **Tempo map:** tempo changes at grid-snapped playhead positions with editable BPM, tempo flags on the ruler, piecewise seconds ↔ beats integration, tempo-aware bar/beat grid lines across Ruler/track lanes/Take Comp/Piano Roll, snapping, metronome beat/accent scheduling, quantize, and new loop takes. Existing clips/notes remain anchored to timeline seconds.
+- **Quantize/transpose:** Q/toolbar/Inspector quantize of selected note or all notes in clip; transpose via toolbar buttons and ↑/↓ / Shift+↑/↓.
+- **Automatic loop-record take splitting:** audio loop recordings are sliced per pass into WAV take assets and `Take N` playlists; MIDI loop recordings are grouped per pass using exact engine cycle-pass info and flushed into take playlists on stop; Take Comp opens automatically; active comp stays untouched.
+- **GitHub Pages:** relative production base, hash routing, GitHub Actions test+build+deploy workflow, live demo at `https://gitgodev.github.io/StudioLab/`.
+- **Schema v3:** `tempoEvents` added with automatic migration from 0.1/0.2 sessions.
+
+Still deferred: touch-first mobile/tablet studio layout (landing/dashboard are responsive; the DAW workspace is desktop-first), tick-based/elastic timeline with tempo-map relocation, sample-accurate audio capture/latency compensation, live loop-take lanes while recording, comping crossfades, and the remaining depth items listed in `BUILD_REFERENCE.md`.

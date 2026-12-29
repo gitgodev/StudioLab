@@ -12,11 +12,15 @@ import {
   getActivePlaylist,
   getArrangementEnd,
   getAutomationValueAt,
-  getBeatSeconds,
 } from '../lib/project';
+import { getBeatEvents } from '../lib/tempo';
 import { scheduleClipEnvelope } from './envelope';
 import { createReturnEffect, type ReturnEffectChain } from './returns';
-import { scheduleInstrumentNote } from './synth';
+import {
+  scheduleInstrumentNote,
+  startLiveInstrumentNote,
+  type LiveNoteHandle,
+} from './synth';
 
 interface MasterChain {
   input: GainNode;
@@ -63,6 +67,7 @@ function buildStructureKey(project: Project): string {
     bpm: project.bpm,
     timeSigNum: project.timeSigNum,
     timeSigDen: project.timeSigDen,
+    tempoEvents: (project.tempoEvents ?? []).map((event) => [event.id, event.time, event.bpm]),
     buses: project.buses.map((bus) => bus.id),
     returns: project.returns.map((ret) => [ret.id, ret.effect]),
     tracks: project.tracks.map((track) => ({
@@ -129,6 +134,7 @@ export class AudioEngine {
   private structureKey = '';
 
   private activeSources = new Set<AudioScheduledSourceNode>();
+  private liveVoices = new Map<string, LiveNoteHandle>();
   private clickOscillators = new Set<OscillatorNode>();
   private loopTimer: number | null = null;
   private meterBuffer = new Float32Array(METER_FFT_SIZE);
@@ -477,14 +483,10 @@ export class AudioEngine {
   ): void {
     const ctx = this.ctx;
     if (!ctx) return;
-    const beatSec = getBeatSeconds(project);
-    const firstBeat = Math.ceil((windowStart - 0.0001) / beatSec);
-    const lastBeat = Math.floor((windowEnd + 0.0001) / beatSec);
-    for (let beat = firstBeat; beat <= lastBeat; beat += 1) {
-      const beatTime = beat * beatSec;
-      if (beatTime < windowStart - 0.0005 || beatTime >= windowEnd - 0.0005) continue;
-      const when = ctxStart + Math.max(0, beatTime - windowStart);
-      const accent = beat % project.timeSigNum === 0;
+    const beats = getBeatEvents(project, windowStart, windowEnd);
+    for (const beat of beats) {
+      const when = ctxStart + Math.max(0, beat.time - windowStart);
+      const accent = beat.accent;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -628,7 +630,54 @@ export class AudioEngine {
     }
   }
 
+  private stopLiveVoices(): void {
+    for (const voice of this.liveVoices.values()) {
+      try {
+        voice.stopNow();
+      } catch {
+        // Already stopped.
+      }
+    }
+    this.liveVoices.clear();
+  }
+
+  /** Starts a held note from musical typing / a MIDI controller on an instrument track. */
+  liveNoteOn(trackId: string, pitch: number, velocity = 100): boolean {
+    const project = this.project;
+    const track = project?.tracks.find((item) => item.id === trackId);
+    const chain = this.tracks.get(trackId);
+    if (!track?.instrument || !chain) return false;
+    const ctx = this.getContext();
+    void this.ensureRunning().catch(() => undefined);
+    const key = `${trackId}:${Math.round(pitch)}`;
+    const existing = this.liveVoices.get(key);
+    if (existing) {
+      existing.release(ctx.currentTime);
+      this.liveVoices.delete(key);
+    }
+    const voice = startLiveInstrumentNote(
+      ctx,
+      chain.autoGain,
+      track.instrument,
+      pitch,
+      velocity,
+      ctx.currentTime + 0.006,
+    );
+    if (!voice) return false;
+    this.liveVoices.set(key, voice);
+    return true;
+  }
+
+  liveNoteOff(trackId: string, pitch: number): void {
+    const key = `${trackId}:${Math.round(pitch)}`;
+    const voice = this.liveVoices.get(key);
+    if (!voice) return;
+    this.liveVoices.delete(key);
+    voice.release(this.ctx?.currentTime ?? 0);
+  }
+
   private teardownGraph(): void {
+    this.stopLiveVoices();
     for (const chain of this.tracks.values()) {
       for (const node of chain.nodes) {
         try {
@@ -737,6 +786,28 @@ export class AudioEngine {
     }
   }
 
+  /**
+   * While playing with an active cycle region, returns the zero-based loop pass
+   * count since playback started plus the position inside the cycle. The first
+   * pass may be partial when playback started inside the cycle.
+   */
+  getCyclePass(): { pass: number; position: number } | null {
+    if (!this.playing || !this.ctx || !this.cycle) return null;
+    const loopLength = this.cycle.end - this.cycle.start;
+    if (loopLength <= 0.05) return null;
+    const elapsed = Math.max(0, this.ctx.currentTime - this.playStartCtx);
+    const firstDuration = Math.max(0, this.cycle.end - this.playStartPos);
+    if (elapsed < firstDuration) {
+      return { pass: 0, position: this.playStartPos + elapsed };
+    }
+    const loopElapsed = elapsed - firstDuration;
+    const pass = 1 + Math.floor(loopElapsed / loopLength);
+    return {
+      pass,
+      position: this.cycle.start + (loopElapsed % loopLength),
+    };
+  }
+
   getPosition(): number {
     if (!this.playing || !this.ctx) return this.pausedPosition;
     const elapsed = Math.max(0, this.ctx.currentTime - this.playStartCtx);
@@ -781,6 +852,7 @@ export class AudioEngine {
   }
 
   private stopAllSources(): void {
+    this.stopLiveVoices();
     for (const source of this.activeSources) {
       try {
         source.stop();

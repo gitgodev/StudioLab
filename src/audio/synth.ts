@@ -330,3 +330,150 @@ export function scheduleInstrumentNote(
   else buildKeys(shared);
   return sources;
 }
+
+export interface LiveNoteHandle {
+  /** Releases the held note with its instrument release envelope. */
+  release: (when?: number) => void;
+  /** Immediately silences the voice (used when the graph is torn down or paused). */
+  stopNow: () => void;
+}
+
+/**
+ * Starts a held note for musical typing / MIDI controller input. Non-drum
+ * instruments sustain until `release()` is called; drum hits are one-shots.
+ */
+export function startLiveInstrumentNote(
+  ctx: BaseAudioContext,
+  destination: AudioNode,
+  instrument: InstrumentSettings,
+  pitch: number,
+  velocity: number,
+  whenCtx: number,
+  clipGain = 1,
+): LiveNoteHandle | null {
+  const peak =
+    clamp(velocity / 127, 0.02, 1) *
+    dbToGain(instrument.gainDb) *
+    clipGain *
+    0.85;
+  if (peak <= 0.0001) return null;
+  const when = Math.max(0, whenCtx);
+  const sources: AudioScheduledSourceNode[] = [];
+  const stopAll = (at?: number) => {
+    for (const source of sources) {
+      try {
+        source.stop(at);
+      } catch {
+        // Already stopped.
+      }
+    }
+  };
+
+  if (instrument.type === 'drums') {
+    buildDrumHit(ctx, destination, pitch, when, peak, sources);
+    let stopped = false;
+    return {
+      release: () => undefined,
+      stopNow: () => {
+        if (stopped) return;
+        stopped = true;
+        stopAll();
+      },
+    };
+  }
+
+  const freq = midiToHz(clamp(pitch, 0, 127));
+  const amp = ctx.createGain();
+  amp.gain.setValueAtTime(0.0001, when);
+  const attack = Math.max(0.001, instrument.attack);
+  const peakGain = Math.max(0.0002, peak * 0.62);
+  amp.gain.linearRampToValueAtTime(peakGain, when + attack);
+  amp.gain.setTargetAtTime(peakGain * 0.72, when + attack, 0.09);
+  amp.connect(destination);
+
+  const addOsc = (
+    type: OscillatorType,
+    gainValue: number,
+    detune = 0,
+  ): GainNode => {
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.value = freq;
+    osc.detune.value = detune;
+    const gain = ctx.createGain();
+    gain.gain.value = gainValue;
+    osc.connect(gain);
+    sources.push(osc);
+    return gain;
+  };
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  const cutoff = clamp(instrument.cutoff, 120, 12000);
+
+  if (instrument.type === 'bass') {
+    filter.Q.value = 1.1;
+    filter.frequency.value = cutoff;
+    const sub = addOsc('sine', 0.85);
+    const edge = addOsc('sawtooth', 0.34);
+    const sum = ctx.createGain();
+    sub.connect(sum);
+    edge.connect(sum);
+    sum.connect(filter);
+  } else if (instrument.type === 'lead') {
+    filter.Q.value = 1.8;
+    filter.frequency.setValueAtTime(cutoff, when);
+    filter.frequency.setTargetAtTime(cutoff * 0.66, when + 0.02, 0.25);
+    const saw = addOsc('sawtooth', 0.55, 5);
+    const square = addOsc('square', 0.36, -7);
+    const sum = ctx.createGain();
+    saw.connect(sum);
+    square.connect(sum);
+    sum.connect(filter);
+  } else {
+    filter.Q.value = 0.7;
+    filter.frequency.setValueAtTime(cutoff * 0.55, when);
+    filter.frequency.linearRampToValueAtTime(cutoff, when + 0.18);
+    filter.frequency.setTargetAtTime(cutoff * 0.72, when + 0.2, 0.35);
+    const carrier = addOsc('triangle', 0.62);
+    const sheen = addOsc('sawtooth', 0.22, 6);
+    const sum = ctx.createGain();
+    carrier.connect(sum);
+    sheen.connect(sum);
+    sum.connect(filter);
+  }
+  filter.connect(amp);
+
+  for (const source of sources) {
+    source.start(when);
+  }
+
+  let released = false;
+  let stopped = false;
+  return {
+    release: (releaseWhen?: number) => {
+      if (released || stopped) return;
+      released = true;
+      const now = Math.max(releaseWhen ?? ctx.currentTime, ctx.currentTime);
+      const releaseTime = Math.max(0.03, instrument.release);
+      const gainParam = amp.gain;
+      try {
+        if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+          gainParam.cancelAndHoldAtTime(now);
+        } else {
+          gainParam.cancelScheduledValues(now);
+          gainParam.setValueAtTime(peakGain * 0.72, now);
+        }
+      } catch {
+        gainParam.cancelScheduledValues(now);
+      }
+      gainParam.exponentialRampToValueAtTime(0.0001, now + releaseTime);
+      stopAll(now + releaseTime + 0.04);
+    },
+    stopNow: () => {
+      if (stopped) return;
+      stopped = true;
+      stopAll();
+    },
+  };
+}

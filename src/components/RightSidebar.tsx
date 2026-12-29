@@ -4,6 +4,7 @@ import {
   Copy,
   Keyboard,
   Layers,
+  Magnet,
   MapPin,
   Music2,
   Play,
@@ -110,6 +111,7 @@ function ClipPanel({ track, clip, target }: { track: Track; clip: Clip; target: 
   const duplicateSelectedClip = useStudioStore((state) => state.duplicateSelectedClip);
   const deleteSelection = useStudioStore((state) => state.deleteSelection);
   const openPianoRoll = useStudioStore((state) => state.openPianoRoll);
+  const quantizeSelectedNotes = useStudioStore((state) => state.quantizeSelectedNotes);
   if (!project) return null;
   const asset = findAsset(project, clip.assetId);
   const maxFade = Math.max(0.02, clip.duration);
@@ -216,6 +218,17 @@ function ClipPanel({ track, clip, target }: { track: Track; clip: Clip; target: 
           >
             <Music2 size={13} />
             Piano Roll
+          </button>
+        ) : null}
+        {isMidi ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            title="Quantize note starts to the current grid (Q) — selected note or whole clip"
+            onClick={quantizeSelectedNotes}
+          >
+            <Magnet size={13} />
+            Quantize
           </button>
         ) : null}
         <button
@@ -442,6 +455,11 @@ function TrackPanel({ track }: { track: Track }) {
             </button>
           }
         >
+          <p className="section-hint">
+            Arm this track (R) and press Record to capture notes from Musical Typing
+            (⌘/Ctrl + K) or a Web MIDI controller. With Cycle on, each loop pass becomes
+            a separate MIDI take.
+          </p>
           <div className="fx-block">
             <div className="fx-head">
               <div className="fx-meta">
@@ -805,8 +823,13 @@ function ProjectPanel() {
   const addVcaGroup = useStudioStore((state) => state.addVcaGroup);
   const renameVcaGroup = useStudioStore((state) => state.renameVcaGroup);
   const deleteVcaGroup = useStudioStore((state) => state.deleteVcaGroup);
+  const addTempoEventAtPlayhead = useStudioStore((state) => state.addTempoEventAtPlayhead);
+  const updateTempoEvent = useStudioStore((state) => state.updateTempoEvent);
+  const removeTempoEvent = useStudioStore((state) => state.removeTempoEvent);
+  const setPlayhead = useStudioStore((state) => state.setPlayhead);
 
   if (!project) return null;
+  const tempoEvents = [...project.tempoEvents].sort((a, b) => a.time - b.time);
   const clipCount = project.tracks.reduce(
     (sum, track) =>
       sum +
@@ -874,6 +897,66 @@ function ProjectPanel() {
               maxLength={24}
             />
           </label>
+        </div>
+
+        <div className="tempo-map-block">
+          <div className="tempo-map-head">
+            <span>Tempo map</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={addTempoEventAtPlayhead}
+              title="Add a tempo change at the playhead (snapped to the grid)"
+            >
+              <Plus size={12} />
+              Add at playhead
+            </button>
+          </div>
+          {tempoEvents.length === 0 ? (
+            <p className="section-hint">
+              One tempo ({project.bpm} BPM) for the whole session. Move the playhead past
+              the start and add a change to build a tempo map.
+            </p>
+          ) : (
+            <div className="tempo-event-list">
+              {tempoEvents.map((event) => (
+                <div className="tempo-event-row" key={event.id}>
+                  <button
+                    type="button"
+                    className="tempo-event-jump"
+                    title="Jump to this tempo change"
+                    onClick={() => setPlayhead(event.time)}
+                  >
+                    {formatBarsBeats(project, event.time)}
+                  </button>
+                  <EditableNumber
+                    value={event.bpm}
+                    onCommit={(bpm) => updateTempoEvent(event.id, bpm)}
+                    min={30}
+                    max={300}
+                    decimals={1}
+                    suffix="BPM"
+                    ariaLabel="Tempo change BPM"
+                    className="tempo-event-bpm"
+                  />
+                  <button
+                    type="button"
+                    className="icon-button icon-button-xs danger-hover"
+                    title="Remove tempo change"
+                    aria-label="Remove tempo change"
+                    onClick={() => removeTempoEvent(event.id)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="section-hint">
+            Tempo changes reshape bar/beat lines, grid snapping, metronome, quantize, and
+            new MIDI loop takes after their position. Existing clips and notes stay
+            anchored to timeline seconds (no time-stretch yet).
+          </p>
         </div>
 
         <div className="master-row">
